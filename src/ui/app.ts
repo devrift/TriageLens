@@ -670,7 +670,7 @@ class TriageAppUI {
 
     if (diag.fingerContactLost) {
       this.cameraStatusText.textContent = 'Place Finger Firmly Over Rear Lens';
-    } else if (diag.insufficientLuminance) {
+    } else if (diag.reason === 'LOW_LIGHT' || (diag.insufficientLuminance && !diag.motionArtifactDetected)) {
       this.cameraStatusText.textContent = 'Low Light — Move to Brighter Area';
     } else if (diag.motionArtifactDetected) {
       this.cameraStatusText.textContent = 'Center Face & Hold Still';

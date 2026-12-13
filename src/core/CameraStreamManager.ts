@@ -123,14 +123,17 @@ export class CameraStreamManager {
 
       let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        stream = await this.getUserMediaWithFallback(constraints, facingMode);
       } catch (err: any) {
-        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        if (err instanceof CameraStreamError) {
+          throw err;
+        }
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
           throw new CameraStreamError('CAMERA_PERMISSION_DENIED', 'Camera access was denied by the user or security policy.');
-        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
           throw new CameraStreamError('CAMERA_NOT_FOUND', 'Requested camera device was not found on this hardware.');
         }
-        throw new CameraStreamError('CAMERA_ERROR', err.message || 'Failed to acquire camera stream.');
+        throw new CameraStreamError('CAMERA_ERROR', err?.message || 'Failed to acquire camera stream.');
       }
 
       // Race condition check: if a newer request was issued while waiting for getUserMedia,
@@ -164,9 +167,19 @@ export class CameraStreamManager {
       videoEl.playsInline = true;
       videoEl.muted = true;
       videoEl.autoplay = true;
+      if (typeof videoEl.setAttribute === 'function') {
+        videoEl.setAttribute('playsinline', '');
+        videoEl.setAttribute('muted', '');
+        videoEl.setAttribute('autoplay', '');
+      }
 
       try {
-        await videoEl.play();
+        if (typeof videoEl.play === 'function') {
+          await Promise.race([
+            videoEl.play().catch(() => {}),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        }
       } catch {
         // Autoplay can be subject to user gesture policies in some browsers
       }
@@ -180,6 +193,52 @@ export class CameraStreamManager {
     } finally {
       if (this.inFlightAcquire === acquirePromise) {
         this.inFlightAcquire = null;
+      }
+    }
+  }
+
+  private async getUserMediaWithTimeout(
+    constraints: MediaStreamConstraints,
+    timeoutMs: number
+  ): Promise<MediaStream> {
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        navigator.mediaDevices.getUserMedia(constraints),
+        new Promise<never>((_, reject) => {
+          timerId = setTimeout(() => {
+            reject(new CameraStreamError('CAMERA_ERROR', 'Camera startup timed out. Check permissions or close other camera apps.'));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    }
+  }
+
+  private async getUserMediaWithFallback(
+    primaryConstraints: MediaStreamConstraints,
+    facingMode: 'user' | 'environment'
+  ): Promise<MediaStream> {
+    try {
+      return await this.getUserMediaWithTimeout(primaryConstraints, 9000);
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        throw err;
+      }
+      // Retry with relaxed constraints for compatibility on older Android WebViews
+      try {
+        return await this.getUserMediaWithTimeout(
+          { audio: false, video: { facingMode } },
+          7000
+        );
+      } catch (err2: any) {
+        if (err2?.name === 'NotAllowedError' || err2?.name === 'PermissionDeniedError') {
+          throw err2;
+        }
+        return await this.getUserMediaWithTimeout({ audio: false, video: true }, 7000);
       }
     }
   }

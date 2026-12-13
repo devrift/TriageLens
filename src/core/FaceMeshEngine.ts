@@ -56,6 +56,8 @@ export class FaceMeshEngine {
   private resolveFramePromise: ((results: Results) => void) | null = null;
   private prevNasionX: number = -1;
   private prevNasionY: number = -1;
+  private lastValidLandmarks: NormalizedLandmark[] | null = null;
+  private missedLandmarkFrames: number = 0;
 
   // Auto low-light adaptation state (slowly slewed to avoid corrupting 0.75-3.0 Hz rPPG)
   private autoLowLightEnabled: boolean = true;
@@ -167,6 +169,12 @@ export class FaceMeshEngine {
         });
 
         this.isInitialized = true;
+        try {
+          const maybePromise = (this.faceMesh as any)?.initialize?.();
+          if (maybePromise && typeof maybePromise.catch === 'function') {
+            maybePromise.catch(() => {});
+          }
+        } catch {}
       }
     } catch (err) {
       console.warn('FaceMesh initialization failed; optical forehead tracker active:', err);
@@ -223,7 +231,7 @@ export class FaceMeshEngine {
     let landmarks: NormalizedLandmark[] | null = null;
     let mediaPipeResponded = false;
 
-    // 2. Try MediaPipe FaceMesh detection with concurrency guard and timeout
+    // 2. Try MediaPipe FaceMesh detection with strict timeout and anti-deadlock release
     if (this.faceMesh && this.isInitialized && !this.isFaceMeshBusy && !this.isMediaPipeDisabled) {
       this.isFaceMeshBusy = true;
       try {
@@ -240,13 +248,11 @@ export class FaceMeshEngine {
           } catch {
             sendErrored = true;
             return null;
-          } finally {
-            this.isFaceMeshBusy = false;
           }
         })();
 
-        // Allow generous warmup for first WASM compile, tight 150ms thereafter
-        const timeoutMs = this.hasSucceededOnce ? 150 : 2500;
+        // Responsive warmup timeout so slow WASM init or hung WebGL never freezes UI
+        const timeoutMs = this.hasSucceededOnce ? 180 : 1200;
         const results = await Promise.race([
           sendAction,
           new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
@@ -258,21 +264,34 @@ export class FaceMeshEngine {
           if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
             landmarks = results.multiFaceLandmarks[0];
           }
-        } else if (sendErrored) {
+        } else {
+          // Timeout or error: count toward fallback threshold and release lock cleanly
           this.consecutiveFailures++;
-          if (this.consecutiveFailures >= 5) {
-            this.isMediaPipeDisabled = true;
+          if (sendErrored || this.consecutiveFailures >= 4) {
+            if (this.consecutiveFailures >= 4) {
+              this.isMediaPipeDisabled = true;
+            }
           }
         }
       } catch {
-        this.isFaceMeshBusy = false;
         this.consecutiveFailures++;
-        if (this.consecutiveFailures >= 5) {
+        if (this.consecutiveFailures >= 4) {
           this.isMediaPipeDisabled = true;
         }
       } finally {
+        this.isFaceMeshBusy = false;
         this.resolveFramePromise = null;
       }
+    }
+
+    if (landmarks && landmarks.length >= 468) {
+      this.missedLandmarkFrames = 0;
+    } else if (this.lastValidLandmarks && this.missedLandmarkFrames < 4) {
+      // Short 4-frame grace window prevents single-frame blinks or WASM jitter from dropping live scan
+      landmarks = this.lastValidLandmarks;
+      this.missedLandmarkFrames++;
+    } else if (mediaPipeResponded) {
+      this.lastValidLandmarks = null;
     }
 
     // 3. If MediaPipe produced valid landmarks, compute landmark-guided telemetry
@@ -282,7 +301,7 @@ export class FaceMeshEngine {
       let motionDetected = false;
       if (nasion && this.prevNasionX >= 0 && this.prevNasionY >= 0) {
         const dist = Math.hypot(nasion.x - this.prevNasionX, nasion.y - this.prevNasionY);
-        if (dist > 0.035) {
+        if (dist > 0.055) {
           motionDetected = true;
         }
       }
@@ -293,6 +312,9 @@ export class FaceMeshEngine {
 
       const validation = FaceMeshEngine.validateFaceTracking(landmarks);
       if (validation.isTrackingValid) {
+        if (this.missedLandmarkFrames === 0) {
+          this.lastValidLandmarks = landmarks;
+        }
         const rawRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight);
         const rawLuma = 0.299 * rawRgb[0] + 0.587 * rawRgb[1] + 0.114 * rawRgb[2];
         this.lastRawLuma = rawLuma;
@@ -705,6 +727,8 @@ export class FaceMeshEngine {
     this.resolveFramePromise = null;
     this.prevNasionX = -1;
     this.prevNasionY = -1;
+    this.lastValidLandmarks = null;
+    this.missedLandmarkFrames = 0;
     this.smoothedGain = 1.0;
     this.hasInitialGain = false;
     this.lastRawLuma = 100.0;

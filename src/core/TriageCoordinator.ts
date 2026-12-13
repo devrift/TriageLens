@@ -213,6 +213,8 @@ export class TriageCoordinator {
       }
 
       this.isRunning = true;
+      // Camera stream is now live; advance out of STARTING immediately so UI never stalls on "Starting Camera..."
+      this.transitionTo('CALIBRATING');
       this.scheduleNextFrame();
     } catch (err: any) {
       this.transitionTo('FAILED');
@@ -317,9 +319,12 @@ export class TriageCoordinator {
       const motionArtifactDetected = this.mode === 'face' && !isTrackingOrPlacementValid;
       const fingerContactLost = this.mode === 'finger' && !isTrackingOrPlacementValid;
 
-      // Evaluate SQI if buffer is populated
+      // Evaluate SQI if buffer is populated.
+      // Live mobile rPPG with natural breathing HRV typically yields 0.25-0.65 SQI;
+      // only abort on severe non-periodic static noise (< 0.15) so scans don't drop at ~6-7s.
       const sqiResult = this.sqiEngine.evaluate(this.config.sampleRateHz);
-      const spectralNoiseHigh = this.sqiEngine.isBufferFull() && sqiResult.sqi < this.config.sqiThreshold;
+      const liveAbortSqiFloor = Math.min(this.config.sqiThreshold, 0.15);
+      const spectralNoiseHigh = this.sqiEngine.isBufferFull() && sqiResult.sqi < liveAbortSqiFloor;
 
       let failureReason: import('../types/triage').FailureReason | undefined = undefined;
       if (fingerContactLost) {
@@ -372,8 +377,11 @@ export class TriageCoordinator {
           this.transitionTo('CALIBRATING');
         }
       } else if (this.state === 'CALIBRATING') {
-        // Burn-in period (default 2s) to stabilize recursive biquad registers
-        if (now - this.stateStartTime >= this.config.calibrationDurationMs) {
+        if (!isAcceptable) {
+          // Hold calibration countdown until valid face/finger lock is achieved
+          this.stateStartTime = now;
+        } else if (now - this.stateStartTime >= this.config.calibrationDurationMs) {
+          // Burn-in period (default 2s) completed with valid optical lock
           this.transitionTo('ACQUIRING');
         }
       } else if (this.state === 'ACQUIRING') {

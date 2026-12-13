@@ -237,6 +237,57 @@ describe('Engine Integration & Subsystem Tests', () => {
       coordinator.destroy();
       (globalThis as any).performance = originalPerf;
     });
+
+    it('keeps real webcam scan running past FFT fill (~7s) when live SQI is moderate (0.25-0.60)', async () => {
+      const coordinator = new TriageCoordinator({
+        scanDurationMs: 15000,
+        calibrationDurationMs: 100,
+        sampleRateHz: 30,
+        sqiThreshold: 0.65,
+        minLumaThreshold: 80,
+      });
+
+      (coordinator as any).transitionTo('ACQUIRING');
+      const mockVideo = {
+        videoWidth: 320,
+        videoHeight: 240,
+      } as unknown as HTMLVideoElement;
+
+      (coordinator as any).attachedVideoEl = mockVideo;
+      (coordinator as any).isRunning = true;
+      (coordinator as any).mode = 'finger';
+      (coordinator as any).fingerEngine = {
+        sampleFingerFrame: () => ({
+          rgb: [190, 55, 45],
+          luma: 110,
+          isFingerPlaced: true,
+          isPlacementValid: true,
+          signalValue: -0.28,
+          timestamp: 1000,
+        }),
+        destroy: () => {},
+      };
+      // Simulate full FFT buffer with realistic moderate mobile SQI = 0.38 (< 0.65 default, >= 0.15 floor)
+      (coordinator as any).sqiEngine = {
+        isBufferFull: () => true,
+        push: () => {},
+        reset: () => {},
+        evaluate: () => ({ sqi: 0.38, snrDb: 1.5, peakFreqHz: 1.2 }),
+      };
+
+      const originalPerf = globalThis.performance;
+      let mockTime = 1000;
+      (globalThis as any).performance = { now: () => mockTime };
+
+      await (coordinator as any).processLoop();
+      mockTime = 3500; // > 1.5s past buffer fill
+      await (coordinator as any).processLoop();
+
+      expect(coordinator.getState()).toBe('ACQUIRING');
+
+      coordinator.destroy();
+      (globalThis as any).performance = originalPerf;
+    });
   });
 
   describe('FaceMeshEngine Landmark Edge Cases', () => {

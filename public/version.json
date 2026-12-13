@@ -1,13 +1,13 @@
 {
-  "version": "1.1.0",
-  "versionCode": 3,
+  "version": "1.1.1",
+  "versionCode": 4,
   "releaseDate": "2026-12-13",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.1.0 Available",
+  "title": "TriageLens v1.1.1 Available",
   "releaseNotes": [
-    "Auto low-light exposure & soft screen fill compensation",
-    "Fixed Mode tab layout & removed unnecessary settings clutter",
-    "Fluid iOS 26 liquid-glass animations & live remote APK updater"
+    "Fixed camera startup stall on Android WebView and FaceMesh warmup deadlock",
+    "Added automatic fallback constraints and hardware permission synchronization",
+    "Improved diagnostic prompt priority and low-light compensation"
   ]
 }
