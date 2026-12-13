@@ -6,7 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -14,14 +14,20 @@ import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.core.content.FileProvider;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
- * JavaScript interface exposed to the WebView for seamless native app updates.
- * Provides permission check for Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
- * opens the exact system Settings screen, and downloads/installs APKs.
+ * JavaScript interface exposed to the WebView as `window.AndroidAppUpdater`.
+ * Handles unknown-sources permission inspection, Settings deep-linking,
+ * CORS-free remote manifest fetching, background DownloadManager APK download,
+ * DownloadManager status validation, and FileProvider package installation.
  */
 public class AppUpdateBridge {
+    private static final String UPDATE_APK_FILENAME = "triagelens-update.apk";
     private final MainActivity activity;
     private final WebView webView;
 
@@ -30,9 +36,6 @@ public class AppUpdateBridge {
         this.webView = webView;
     }
 
-    /**
-     * Returns true if the app is allowed to request package installs (Android 8.0+ / API 26+)
-     */
     @JavascriptInterface
     public boolean canRequestPackageInstalls() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -41,9 +44,6 @@ public class AppUpdateBridge {
         return true;
     }
 
-    /**
-     * Directs user to the system Settings page to toggle "Install unknown apps" for this app
-     */
     @JavascriptInterface
     public void openUnknownSourcesSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -58,25 +58,58 @@ public class AppUpdateBridge {
         }
     }
 
-    /**
-     * Returns current installed app version name and version code
-     */
     @JavascriptInterface
     public String getAppVersionInfo() {
         try {
             PackageInfo pInfo = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
-            long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P 
-                ? pInfo.getLongVersionCode() 
+            long vCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pInfo.getLongVersionCode()
                 : pInfo.versionCode;
             return "{\"versionName\":\"" + pInfo.versionName + "\",\"versionCode\":" + vCode + "}";
         } catch (Exception e) {
-            return "{\"versionName\":\"1.0.0\",\"versionCode\":1}";
+            return "{\"versionName\":\"1.1.0\",\"versionCode\":3}";
         }
     }
 
     /**
-     * Downloads an APK from apkUrl and triggers Android Package Installer via FileProvider
+     * Fetches the remote version manifest directly in Java to bypass WebView CORS restrictions.
+     * Called synchronously from JS background promise or fallback.
      */
+    @JavascriptInterface
+    public String fetchRemoteVersionManifest(String manifestUrl) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(manifestUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Cache-Control", "no-cache");
+
+            int status = conn.getResponseCode();
+            if (status >= 200 && status < 300) {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+                reader.close();
+                return sb.toString();
+            }
+            return "";
+        } catch (Exception e) {
+            return "";
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
     @JavascriptInterface
     public void downloadAndInstallApk(final String apkUrl) {
         activity.runOnUiThread(new Runnable() {
@@ -95,18 +128,23 @@ public class AppUpdateBridge {
         final Context context = activity.getApplicationContext();
         Uri uri = Uri.parse(apkUrl);
 
-        // Delete any previously downloaded update apk to avoid collision
-        final File destinationFile = new File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "triagelens-update.apk");
+        File downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (downloadsDir == null) {
+            downloadsDir = context.getCacheDir();
+        }
+        final File destinationFile = new File(downloadsDir, UPDATE_APK_FILENAME);
         if (destinationFile.exists()) {
             destinationFile.delete();
         }
 
         DownloadManager.Request request = new DownloadManager.Request(uri);
         request.setTitle("Downloading TriageLens Update");
-        request.setDescription("Downloading latest APK release...");
+        request.setDescription("Downloading latest Android APK...");
         request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-        request.setDestinationUri(Uri.fromFile(destinationFile));
+        request.setAllowedOverMetered(true);
+        request.setAllowedOverRoaming(true);
         request.setMimeType("application/vnd.android.package-archive");
+        request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, UPDATE_APK_FILENAME);
 
         final DownloadManager manager = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
         if (manager == null) {
@@ -117,20 +155,49 @@ public class AppUpdateBridge {
         final long downloadId = manager.enqueue(request);
         dispatchJsEvent("onUpdateDownloadStarted", String.valueOf(downloadId));
 
-        // Register receiver for when download finishes
         IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context ctx, Intent intent) {
                 long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-                if (id == downloadId) {
-                    try {
-                        ctx.unregisterReceiver(this);
-                    } catch (Exception ignored) {}
+                if (id != downloadId) return;
 
-                    dispatchJsEvent("onUpdateDownloadComplete", destinationFile.getAbsolutePath());
-                    installApkFile(destinationFile);
+                try {
+                    ctx.unregisterReceiver(this);
+                } catch (Exception ignored) {}
+
+                DownloadManager.Query query = new DownloadManager.Query();
+                query.setFilterById(downloadId);
+                Cursor cursor = null;
+                boolean succeeded = false;
+                String failReason = "Download failed";
+
+                try {
+                    cursor = manager.query(query);
+                    if (cursor != null && cursor.moveToFirst()) {
+                        int statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                        int reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON);
+                        int status = statusIdx >= 0 ? cursor.getInt(statusIdx) : -1;
+                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                            succeeded = true;
+                        } else {
+                            int reason = reasonIdx >= 0 ? cursor.getInt(reasonIdx) : -1;
+                            failReason = "Download failed (code " + reason + ")";
+                        }
+                    }
+                } finally {
+                    if (cursor != null) {
+                        cursor.close();
+                    }
                 }
+
+                if (!succeeded || !destinationFile.exists() || destinationFile.length() < 1000000L) {
+                    dispatchJsEvent("onUpdateError", failReason);
+                    return;
+                }
+
+                dispatchJsEvent("onUpdateDownloadComplete", destinationFile.getAbsolutePath());
+                installApkFile(destinationFile);
             }
         };
 

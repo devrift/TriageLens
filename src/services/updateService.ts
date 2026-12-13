@@ -1,13 +1,9 @@
 /**
  * TriageLens In-App Update Service
  * 
- * Handles:
- *  - Checking remote version manifest (`/version.json`)
- *  - Interfacing with native AndroidAppUpdater (via Capacitor WebView JS bridge)
- *  - Verifying Android unknown sources permission (`canRequestPackageInstalls`)
- *  - Directing user to Settings (`ACTION_MANAGE_UNKNOWN_APP_SOURCES`) if disabled
- *  - Triggering background APK download and package installer launch
- *  - Clean fallback for web/PWA browser environments
+ * Ensures Native Android APK checks the live remote manifest on tagemeds.vercel.app
+ * (never localhost bundled assets!), verifies unknown sources permission,
+ * opens Android Settings if needed, and triggers DownloadManager + FileProvider install.
  */
 
 import { Capacitor } from '@capacitor/core';
@@ -40,16 +36,19 @@ declare global {
     AndroidAppUpdater?: {
       canRequestPackageInstalls: () => boolean;
       openUnknownSourcesSettings: () => void;
-      getAppVersionInfo: () => string; // returns JSON string { versionName, versionCode }
+      getAppVersionInfo: () => string;
+      fetchRemoteVersionManifest?: (manifestUrl: string) => string;
       downloadAndInstallApk: (apkUrl: string) => void;
     };
   }
 }
 
 export class UpdateService {
-  private static readonly MANIFEST_URL = '/version.json';
-  private static currentVersion = '1.0.0';
-  private static currentVersionCode = 1;
+  private static readonly REMOTE_MANIFEST_URL = 'https://tagemeds.vercel.app/version.json';
+  private static readonly LOCAL_MANIFEST_URL = '/version.json';
+  private static readonly DEFAULT_APK_URL = 'https://tagemeds.vercel.app/triage-lens.apk';
+  private static currentVersion = '1.1.0';
+  private static currentVersionCode = 3;
 
   public static isNativeAndroid(): boolean {
     if (typeof window !== 'undefined' && !!window.AndroidAppUpdater) {
@@ -63,6 +62,19 @@ export class UpdateService {
     } catch {
       return false;
     }
+  }
+
+  public static getManifestUrl(): string {
+    if (typeof window === 'undefined') {
+      return this.LOCAL_MANIFEST_URL;
+    }
+    const isCapacitorHost =
+      this.isNativeAndroid() ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'ionic:' ||
+      (window.location.hostname === 'localhost' && /Android/i.test(navigator?.userAgent || ''));
+
+    return isCapacitorHost ? this.REMOTE_MANIFEST_URL : this.LOCAL_MANIFEST_URL;
   }
 
   public static getInstalledVersionInfo(): { versionName: string; versionCode: number } {
@@ -84,9 +96,6 @@ export class UpdateService {
     };
   }
 
-  /**
-   * Checks if the app has permission to install unknown apps from this source
-   */
   public static canRequestPackageInstalls(): boolean {
     if (this.isNativeAndroid() && window.AndroidAppUpdater) {
       try {
@@ -95,40 +104,47 @@ export class UpdateService {
         return false;
       }
     }
-    return true; // Web / browser doesn't have package restriction
+    return true;
   }
 
-  /**
-   * Directs user to the system Settings page to toggle "Install unknown apps"
-   */
   public static openUnknownSourcesSettings(): void {
     if (this.isNativeAndroid() && window.AndroidAppUpdater) {
       window.AndroidAppUpdater.openUnknownSourcesSettings();
     }
   }
 
-  /**
-   * Fetches the version manifest from the server and determines if an update exists
-   */
+  private static async fetchManifestWithNativeFallback(url: string): Promise<AppVersionManifest> {
+    try {
+      const response = await fetch(url, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (response.ok) {
+        return (await response.json()) as AppVersionManifest;
+      }
+    } catch {
+      // Fall through to native Java bridge fetch (ignores WebView CORS if blocked)
+    }
+
+    if (typeof window !== 'undefined' && window.AndroidAppUpdater?.fetchRemoteVersionManifest) {
+      const rawJson = window.AndroidAppUpdater.fetchRemoteVersionManifest(url);
+      if (rawJson && rawJson.trim().startsWith('{')) {
+        return JSON.parse(rawJson) as AppVersionManifest;
+      }
+    }
+
+    throw new Error('Unable to reach update server');
+  }
+
   public static async checkForUpdates(): Promise<UpdateCheckResult> {
     const installed = this.getInstalledVersionInfo();
     const isNative = this.isNativeAndroid();
     const canInstall = this.canRequestPackageInstalls();
+    const baseManifestUrl = this.getManifestUrl();
+    const url = `${baseManifestUrl}?t=${Date.now()}`;
 
     try {
-      // Add cache buster query parameter to guarantee fresh version manifest
-      const response = await fetch(`${this.MANIFEST_URL}?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          'Accept': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP error ${response.status}`);
-      }
-
-      const manifest: AppVersionManifest = await response.json();
+      const manifest = await this.fetchManifestWithNativeFallback(url);
       const hasUpdate =
         manifest.versionCode > installed.versionCode ||
         this.compareSemver(manifest.version, installed.versionName) > 0;
@@ -139,22 +155,22 @@ export class UpdateService {
         currentVersionCode: installed.versionCode,
         latestVersion: manifest.version,
         latestVersionCode: manifest.versionCode,
-        apkUrl: manifest.apkUrl || '/triage-lens.apk',
+        apkUrl: manifest.apkUrl || this.DEFAULT_APK_URL,
         title: manifest.title || `TriageLens v${manifest.version} Available`,
         releaseNotes: manifest.releaseNotes || [
-          'Performance improvements and optical telemetry fixes.',
+          'Auto low-light adjustment and improved stability.',
         ],
         isNativeAndroid: isNative,
         canInstallUnknownApps: canInstall,
       };
-    } catch (err) {
+    } catch {
       return {
         hasUpdate: false,
         currentVersion: installed.versionName,
         currentVersionCode: installed.versionCode,
         latestVersion: installed.versionName,
         latestVersionCode: installed.versionCode,
-        apkUrl: '/triage-lens.apk',
+        apkUrl: this.DEFAULT_APK_URL,
         title: 'Up to Date',
         releaseNotes: [],
         isNativeAndroid: isNative,
@@ -163,23 +179,20 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Initiates download and installation:
-   * - On Native Android: invokes native DownloadManager and FileProvider package installer
-   * - On Web / Browser: triggers download link navigation
-   */
   public static startUpdate(apkUrl: string): void {
+    let resolvedUrl = apkUrl || this.DEFAULT_APK_URL;
+    if (resolvedUrl.startsWith('/')) {
+      const origin = this.isNativeAndroid()
+        ? 'https://tagemeds.vercel.app'
+        : (typeof window !== 'undefined' ? window.location.origin : 'https://tagemeds.vercel.app');
+      resolvedUrl = origin + resolvedUrl;
+    }
+
     if (this.isNativeAndroid() && window.AndroidAppUpdater) {
-      // Resolve full absolute URL if relative
-      let fullUrl = apkUrl;
-      if (fullUrl.startsWith('/')) {
-        fullUrl = window.location.origin + fullUrl;
-      }
-      window.AndroidAppUpdater.downloadAndInstallApk(fullUrl);
+      window.AndroidAppUpdater.downloadAndInstallApk(resolvedUrl);
     } else {
-      // Browser / PWA fallback: open download in new tab or trigger location
       const link = document.createElement('a');
-      link.href = apkUrl;
+      link.href = resolvedUrl;
       link.download = 'triage-lens.apk';
       link.target = '_blank';
       document.body.appendChild(link);
@@ -188,9 +201,6 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Simple semver comparator: 1 if vA > vB, -1 if vA < vB, 0 if equal
-   */
   private static compareSemver(vA: string, vB: string): number {
     const cleanA = vA.replace(/[^0-9.]/g, '').split('.').map(n => parseInt(n, 10) || 0);
     const cleanB = vB.replace(/[^0-9.]/g, '').split('.').map(n => parseInt(n, 10) || 0);

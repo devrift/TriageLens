@@ -1,15 +1,26 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { UpdateService, AppVersionManifest } from '../updateService';
 
 describe('UpdateService: In-App Update Engine', () => {
+  const originalWindow = globalThis.window;
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    delete (globalThis as any).window;
+  });
+
+  afterEach(() => {
+    if (originalWindow !== undefined) {
+      (globalThis as any).window = originalWindow;
+    } else {
+      delete (globalThis as any).window;
+    }
   });
 
   it('correctly reports installed version fallback when native bridge is absent', () => {
     const info = UpdateService.getInstalledVersionInfo();
-    expect(info.versionName).toBe('1.0.0');
-    expect(info.versionCode).toBe(1);
+    expect(info.versionName).toBe('1.1.0');
+    expect(info.versionCode).toBe(3);
   });
 
   it('canRequestPackageInstalls defaults to true on web/browser environments', () => {
@@ -17,8 +28,9 @@ describe('UpdateService: In-App Update Engine', () => {
     expect(canInstall).toBe(true);
   });
 
-  it('reads native bridge version info and permissions when AndroidAppUpdater is present', () => {
+  it('reads native bridge version info, manifest URL, and permissions when AndroidAppUpdater is present', () => {
     (globalThis as any).window = {
+      location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' },
       AndroidAppUpdater: {
         canRequestPackageInstalls: vi.fn(() => false),
         openUnknownSourcesSettings: vi.fn(),
@@ -28,6 +40,7 @@ describe('UpdateService: In-App Update Engine', () => {
     };
 
     expect(UpdateService.canRequestPackageInstalls()).toBe(false);
+    expect(UpdateService.getManifestUrl()).toBe('https://tagemeds.vercel.app/version.json');
     expect(UpdateService.getInstalledVersionInfo()).toEqual({
       versionName: '1.0.0',
       versionCode: 1,
@@ -36,7 +49,7 @@ describe('UpdateService: In-App Update Engine', () => {
     UpdateService.openUnknownSourcesSettings();
     expect((window as any).AndroidAppUpdater.openUnknownSourcesSettings).toHaveBeenCalledTimes(1);
 
-    UpdateService.startUpdate('https://tagemeds.vercel.app/triage-lens.apk');
+    UpdateService.startUpdate('/triage-lens.apk');
     expect((window as any).AndroidAppUpdater.downloadAndInstallApk).toHaveBeenCalledWith(
       'https://tagemeds.vercel.app/triage-lens.apk'
     );
@@ -44,12 +57,12 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('checkForUpdates detects newer version from remote manifest', async () => {
     const mockManifest: AppVersionManifest = {
-      version: '1.0.1',
-      versionCode: 2,
-      releaseDate: '2026-11-26',
-      apkUrl: '/triage-lens.apk',
-      title: 'TriageLens v1.0.1 Available',
-      releaseNotes: ['Unknown sources permission update handler', 'Performance enhancements'],
+      version: '1.2.0',
+      versionCode: 4,
+      releaseDate: '2026-12-13',
+      apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
+      title: 'TriageLens v1.2.0 Available',
+      releaseNotes: ['Unknown sources permission update handler', 'Auto low-light boost'],
     };
 
     globalThis.fetch = vi.fn().mockResolvedValue({
@@ -60,17 +73,46 @@ describe('UpdateService: In-App Update Engine', () => {
 
     const result = await UpdateService.checkForUpdates();
     expect(result.hasUpdate).toBe(true);
-    expect(result.latestVersion).toBe('1.0.1');
-    expect(result.latestVersionCode).toBe(2);
+    expect(result.latestVersion).toBe('1.2.0');
+    expect(result.latestVersionCode).toBe(4);
     expect(result.releaseNotes.length).toBe(2);
+  });
+
+  it('falls back to native AndroidAppUpdater.fetchRemoteVersionManifest when WebView fetch fails', async () => {
+    const mockManifest: AppVersionManifest = {
+      version: '1.1.0',
+      versionCode: 3,
+      releaseDate: '2026-12-13',
+      apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
+      title: 'TriageLens v1.1.0 Available',
+      releaseNotes: ['Auto low-light compensation'],
+    };
+
+    (globalThis as any).window = {
+      location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' },
+      AndroidAppUpdater: {
+        canRequestPackageInstalls: vi.fn(() => true),
+        openUnknownSourcesSettings: vi.fn(),
+        getAppVersionInfo: vi.fn(() => JSON.stringify({ versionName: '1.0.0', versionCode: 1 })),
+        fetchRemoteVersionManifest: vi.fn(() => JSON.stringify(mockManifest)),
+        downloadAndInstallApk: vi.fn(),
+      },
+    };
+
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error('CORS blocked'));
+
+    const result = await UpdateService.checkForUpdates();
+    expect(result.hasUpdate).toBe(true);
+    expect(result.latestVersion).toBe('1.1.0');
+    expect((window as any).AndroidAppUpdater.fetchRemoteVersionManifest).toHaveBeenCalledTimes(1);
   });
 
   it('checkForUpdates reports hasUpdate: false when client is at or ahead of remote manifest', async () => {
     const mockManifest: AppVersionManifest = {
-      version: '1.0.0',
-      versionCode: 1,
-      releaseDate: '2026-11-26',
-      apkUrl: '/triage-lens.apk',
+      version: '1.1.0',
+      versionCode: 3,
+      releaseDate: '2026-12-13',
+      apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
       title: 'TriageLens Up to Date',
       releaseNotes: [],
     };

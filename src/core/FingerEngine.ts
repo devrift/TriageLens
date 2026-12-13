@@ -114,10 +114,20 @@ export class FingerEngine {
       sumB += data[i + 2];
     }
 
-    const meanR = sumR / totalPixels;
-    const meanG = sumG / totalPixels;
-    const meanB = sumB / totalPixels;
-    const luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
+    let meanR = sumR / totalPixels;
+    let meanG = sumG / totalPixels;
+    let meanB = sumB / totalPixels;
+    let luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
+
+    // Auto low-light compensation if rear torch is weak/unsupported but genuine finger transillumination ratio holds
+    const rgRatio = meanR / (meanG + 1e-6);
+    if (meanR >= 55 && meanR <= FingerEngine.MIN_RED_INTENSITY && rgRatio > 1.75 && luma >= 18) {
+      const gain = Math.min(2.6, 155 / meanR);
+      meanR = Math.min(250, meanR * gain);
+      meanG = Math.min(98, meanG * gain);
+      meanB = Math.min(250, meanB * gain);
+      luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
+    }
 
     const isPlacementValid = FingerEngine.validateContact(meanR, meanG, meanB, luma);
     // Green channel inverted and normalized for pulse wave polarity

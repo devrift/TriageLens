@@ -1,10 +1,29 @@
 {
   "rewrites": [
     { "source": "/app", "destination": "/index.html" },
-    { "source": "/app/(.*)", "destination": "/index.html" },
-    { "source": "/triagelens-release.apk", "destination": "/triage-lens.apk" }
+    { "source": "/app/(.*)", "destination": "/index.html" }
+  ],
+  "redirects": [
+    {
+      "source": "/triage-lens.apk",
+      "destination": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
+      "permanent": false
+    },
+    {
+      "source": "/triagelens-release.apk",
+      "destination": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
+      "permanent": false
+    }
   ],
   "headers": [
+    {
+      "source": "/version.json",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Access-Control-Allow-Methods", "value": "GET, OPTIONS" },
+        { "key": "Cache-Control", "value": "no-store, max-age=0" }
+      ]
+    },
     {
       "source": "/(.*\\.apk)",
       "headers": [

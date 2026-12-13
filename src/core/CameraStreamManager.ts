@@ -218,6 +218,37 @@ export class CameraStreamManager {
   }
 
   /**
+   * Automatically raise hardware camera exposure compensation in dim lighting when supported.
+   * Silently no-ops if hardware or browser does not expose exposureCompensation.
+   */
+  public async applyLowLightExposureBoost(boostFraction: number = 0.65): Promise<boolean> {
+    if (!this.currentStream) return false;
+    const track = this.currentStream.getVideoTracks()[0];
+    if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
+      return false;
+    }
+
+    try {
+      const caps = track.getCapabilities() as any;
+      if (caps && caps.exposureCompensation && typeof caps.exposureCompensation.max === 'number') {
+        const min = typeof caps.exposureCompensation.min === 'number' ? caps.exposureCompensation.min : 0;
+        const max = caps.exposureCompensation.max;
+        if (max > 0) {
+          const clampedFrac = Math.max(0.1, Math.min(1.0, boostFraction));
+          const targetComp = Math.max(min, Math.min(max, max * clampedFrac));
+          await track.applyConstraints({
+            advanced: [{ exposureCompensation: targetComp } as any],
+          });
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Stop active camera stream, invalidate pending acquisitions, release tracks, and detach video element.
    */
   public stopStream(videoEl?: HTMLVideoElement): void {

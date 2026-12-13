@@ -50,6 +50,7 @@ export class TriageCoordinator {
     sqiThreshold: 0.65,
     asymmetryAlertThreshold: 0.12,
     minLumaThreshold: 80,
+    autoLowLightBoost: true,
   };
 
   private readonly config: CoordinatorConfig;
@@ -86,6 +87,8 @@ export class TriageCoordinator {
   private hasDetectedFaceLandmarks: boolean = false;
   private latestRawSample: number = 0;
   private latestFilteredSample: number = 0;
+  private hasAttemptedExposureBoost: boolean = false;
+  private autoLowLightBoost: boolean = true;
 
   // Callbacks
   public onStateChange: ((state: TriageState) => void) | null = null;
@@ -97,6 +100,7 @@ export class TriageCoordinator {
 
   constructor(config?: Partial<CoordinatorConfig>, callbacks?: TriageCoordinatorCallbacks) {
     this.config = { ...TriageCoordinator.DEFAULT_CONFIG, ...config };
+    this.autoLowLightBoost = this.config.autoLowLightBoost ?? true;
 
     this.cameraManager = new CameraStreamManager();
     this.resamplerR = new UniformResampler(this.config.sampleRateHz);
@@ -151,6 +155,17 @@ export class TriageCoordinator {
     return this.cameraResolution;
   }
 
+  public setAutoLowLightBoost(enabled: boolean): void {
+    this.autoLowLightBoost = enabled;
+    if (this.faceEngine) {
+      this.faceEngine.setAutoLowLightCompensation(enabled);
+    }
+  }
+
+  public isAutoLowLightBoostEnabled(): boolean {
+    return this.autoLowLightBoost;
+  }
+
   public setCallbacks(callbacks: TriageCoordinatorCallbacks): void {
     if (callbacks.onStateChange !== undefined) this.onStateChange = callbacks.onStateChange;
     if (callbacks.onWaveformSample !== undefined) this.onWaveformSample = callbacks.onWaveformSample;
@@ -185,6 +200,7 @@ export class TriageCoordinator {
         if (!this.faceEngine) {
           this.faceEngine = new FaceMeshEngine();
         }
+        this.faceEngine.setAutoLowLightCompensation(this.autoLowLightBoost);
         await this.cameraManager.startFaceStream(videoEl, this.cameraResolution);
       } else {
         if (!this.fingerEngine) {
@@ -221,6 +237,7 @@ export class TriageCoordinator {
     this.latestFilteredSample = 0;
     this.lastQualityFailureTimestamp = 0;
     this.lastLiveTelemetryEmitTime = 0;
+    this.hasAttemptedExposureBoost = false;
   }
 
   private scheduleNextFrame(): void {
@@ -246,6 +263,9 @@ export class TriageCoordinator {
     let isTrackingOrPlacementValid = false;
     let strokeAsymmetry = 0.0;
     let frameHasLandmarks = false;
+    let lowLightBoostActive = false;
+    let lightGain = 1.0;
+    let unboostedLuma = 0;
 
     try {
       if (this.mode === 'face') {
@@ -258,6 +278,9 @@ export class TriageCoordinator {
             strokeAsymmetry = faceResult.asymmetryDelta;
             isTrackingOrPlacementValid = true;
             frameHasLandmarks = Boolean(faceResult.hasLandmarks);
+            lowLightBoostActive = Boolean(faceResult.lowLightBoostActive);
+            lightGain = faceResult.lightGain ?? 1.0;
+            unboostedLuma = faceResult.rawLuma ?? (0.299 * r + 0.587 * g + 0.114 * b);
             if (frameHasLandmarks) {
               this.hasDetectedFaceLandmarks = true;
             }
@@ -269,13 +292,28 @@ export class TriageCoordinator {
           r = fingerResult.rgb[0];
           g = fingerResult.rgb[1];
           b = fingerResult.rgb[2];
+          unboostedLuma = fingerResult.luma;
           isTrackingOrPlacementValid = fingerResult.isFingerPlaced;
         }
       }
 
-      // Compute raw luma: Y = 0.299R + 0.587G + 0.114B
-      const rawLuma = 0.299 * r + 0.587 * g + 0.114 * b;
-      const insufficientLuminance = rawLuma < this.config.minLumaThreshold;
+      // Compute effective luma: Y = 0.299R + 0.587G + 0.114B
+      const effectiveLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const rawLuma = unboostedLuma > 0 ? unboostedLuma : effectiveLuma;
+
+      // Trigger one-time hardware exposure compensation boost in dim ambient scenes
+      if (
+        this.autoLowLightBoost &&
+        !this.hasAttemptedExposureBoost &&
+        isTrackingOrPlacementValid &&
+        rawLuma >= 15 &&
+        rawLuma < this.config.minLumaThreshold
+      ) {
+        this.hasAttemptedExposureBoost = true;
+        this.cameraManager.applyLowLightExposureBoost(0.7).catch(() => {});
+      }
+
+      const insufficientLuminance = effectiveLuma < this.config.minLumaThreshold;
       const motionArtifactDetected = this.mode === 'face' && !isTrackingOrPlacementValid;
       const fingerContactLost = this.mode === 'finger' && !isTrackingOrPlacementValid;
 
@@ -299,7 +337,10 @@ export class TriageCoordinator {
       const diagnostic: QualityDiagnostic = {
         isAcceptable,
         reason: failureReason,
-        luma: rawLuma,
+        luma: effectiveLuma,
+        rawLuma,
+        lowLightBoostActive,
+        lightGain,
         motionArtifactDetected,
         insufficientLuminance,
         fingerContactLost,

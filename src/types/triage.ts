@@ -67,6 +67,9 @@ export interface QualityDiagnostic {
   isAcceptable: boolean;
   reason?: FailureReason;
   luma: number;
+  rawLuma?: number;
+  lowLightBoostActive?: boolean;
+  lightGain?: number;
   motionArtifactDetected?: boolean;
   insufficientLuminance?: boolean;
   fingerContactLost?: boolean;
@@ -83,6 +86,7 @@ export interface CoordinatorConfig {
   sqiThreshold: number;
   asymmetryAlertThreshold: number;
   minLumaThreshold: number;
+  autoLowLightBoost?: boolean;
 }
 
 /**
@@ -111,6 +115,9 @@ export class CameraStreamError extends Error {
 export interface FaceTrackingResult {
   foreheadRgb: [number, number, number];
   luma: number;
+  rawLuma?: number;
+  lowLightBoostActive?: boolean;
+  lightGain?: number;
   asymmetryDelta: number;
   isTrackingValid: boolean;
   motionDetected: boolean;

@@ -41,6 +41,10 @@ export class FaceMeshEngine {
   private faceMesh: FaceMesh | null = null;
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private offscreenCtx: CanvasRenderingContext2D | null = null;
+  private enhancedCanvas: HTMLCanvasElement | null = null;
+  private enhancedCtx: CanvasRenderingContext2D | null = null;
+  private readonly gammaLut: Uint8Array = new Uint8Array(256);
+  private lastLutGain: number = -1;
 
   private isInitialized: boolean = false;
   private isInitializing: boolean = false;
@@ -53,15 +57,87 @@ export class FaceMeshEngine {
   private prevNasionX: number = -1;
   private prevNasionY: number = -1;
 
+  // Auto low-light adaptation state (slowly slewed to avoid corrupting 0.75-3.0 Hz rPPG)
+  private autoLowLightEnabled: boolean = true;
+  private smoothedGain: number = 1.0;
+  private hasInitialGain: boolean = false;
+  private lastRawLuma: number = 100.0;
+
   constructor(config?: FaceMeshEngineConfig) {
     if (typeof document !== 'undefined') {
       this.offscreenCanvas = document.createElement('canvas');
       this.offscreenCtx = this.offscreenCanvas.getContext('2d', {
         willReadFrequently: true,
       });
+      this.enhancedCanvas = document.createElement('canvas');
+      this.enhancedCtx = this.enhancedCanvas.getContext('2d', {
+        willReadFrequently: true,
+      });
     }
 
     this.initFaceMesh(config);
+  }
+
+  public setAutoLowLightCompensation(enabled: boolean): void {
+    this.autoLowLightEnabled = enabled;
+    if (!enabled) {
+      this.smoothedGain = 1.0;
+    }
+  }
+
+  /**
+   * Pure adaptive gain computation for dim indoor lighting (rawLuma 15..85).
+   * Returns 1.0 under pitch-black (< 15, lens covered) or bright lighting (>= 85).
+   */
+  public static computeTargetLightGain(rawLuma: number, targetLuma: number = 105, maxGain: number = 3.0): number {
+    if (!Number.isFinite(rawLuma) || rawLuma < 15 || rawLuma >= 85) {
+      return 1.0;
+    }
+    const desired = targetLuma / Math.max(15, rawLuma);
+    return Math.max(1.0, Math.min(maxGain, desired));
+  }
+
+  private updateGammaLut(gain: number): void {
+    if (Math.abs(gain - this.lastLutGain) < 0.05) return;
+    this.lastLutGain = gain;
+    const gamma = gain > 1.2 ? 1.0 / (1.0 + 0.35 * (gain - 1.0)) : 1.0;
+    for (let i = 0; i < 256; i++) {
+      const normalized = i / 255;
+      const lifted = Math.pow(normalized, gamma) * 255 * Math.min(gain, 2.2);
+      this.gammaLut[i] = lifted >= 255 ? 255 : lifted <= 0 ? 0 : Math.round(lifted);
+    }
+  }
+
+  private prepareMediaPipeInput(videoEl: HTMLVideoElement, videoWidth: number, videoHeight: number): HTMLVideoElement | HTMLCanvasElement {
+    if (
+      !this.autoLowLightEnabled ||
+      this.lastRawLuma < 14 ||
+      this.lastRawLuma >= 75 ||
+      !this.enhancedCanvas ||
+      !this.enhancedCtx
+    ) {
+      return videoEl;
+    }
+
+    const w = Math.min(videoWidth, 480);
+    const h = Math.max(1, Math.round((videoHeight / videoWidth) * w));
+    if (this.enhancedCanvas.width !== w || this.enhancedCanvas.height !== h) {
+      this.enhancedCanvas.width = w;
+      this.enhancedCanvas.height = h;
+    }
+
+    this.enhancedCtx.drawImage(videoEl, 0, 0, w, h);
+    const frame = this.enhancedCtx.getImageData(0, 0, w, h);
+    const data = frame.data;
+    this.updateGammaLut(this.smoothedGain);
+    const lut = this.gammaLut;
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = lut[data[i]];
+      data[i + 1] = lut[data[i + 1]];
+      data[i + 2] = lut[data[i + 2]];
+    }
+    this.enhancedCtx.putImageData(frame, 0, 0);
+    return this.enhancedCanvas;
   }
 
   private initFaceMesh(config?: FaceMeshEngineConfig): void {
@@ -158,7 +234,8 @@ export class FaceMeshEngine {
         let sendErrored = false;
         const sendAction = (async (): Promise<Results | null> => {
           try {
-            await this.faceMesh!.send({ image: videoEl });
+            const mpInput = this.prepareMediaPipeInput(videoEl, videoWidth, videoHeight);
+            await this.faceMesh!.send({ image: mpInput });
             return await resultsPromise;
           } catch {
             sendErrored = true;
@@ -216,15 +293,44 @@ export class FaceMeshEngine {
 
       const validation = FaceMeshEngine.validateFaceTracking(landmarks);
       if (validation.isTrackingValid) {
-        const foreheadRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight);
-        const luma = 0.299 * foreheadRgb[0] + 0.587 * foreheadRgb[1] + 0.114 * foreheadRgb[2];
+        const rawRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight);
+        const rawLuma = 0.299 * rawRgb[0] + 0.587 * rawRgb[1] + 0.114 * rawRgb[2];
+        this.lastRawLuma = rawLuma;
+
+        let effectiveRgb: [number, number, number] = rawRgb;
+        let effectiveLuma = rawLuma;
+        let boostActive = false;
+
+        if (this.autoLowLightEnabled && rawLuma >= 15) {
+          const targetGain = FaceMeshEngine.computeTargetLightGain(rawLuma);
+          if (!this.hasInitialGain) {
+            this.smoothedGain = targetGain;
+            this.hasInitialGain = true;
+          } else {
+            this.smoothedGain = this.smoothedGain * 0.96 + targetGain * 0.04;
+          }
+
+          if (this.smoothedGain > 1.05) {
+            boostActive = true;
+            effectiveRgb = [
+              Math.min(255, rawRgb[0] * this.smoothedGain),
+              Math.min(255, rawRgb[1] * this.smoothedGain),
+              Math.min(255, rawRgb[2] * this.smoothedGain),
+            ];
+            effectiveLuma = 0.299 * effectiveRgb[0] + 0.587 * effectiveRgb[1] + 0.114 * effectiveRgb[2];
+          }
+        }
+
         const asymmetryDelta = FaceMeshEngine.calculateStrokeAsymmetry(landmarks);
 
         return {
-          foreheadRgb,
-          luma,
+          foreheadRgb: effectiveRgb,
+          luma: effectiveLuma,
+          rawLuma,
+          lowLightBoostActive: boostActive,
+          lightGain: Math.round(this.smoothedGain * 100) / 100,
           asymmetryDelta,
-          isTrackingValid: !motionDetected && luma > 20,
+          isTrackingValid: !motionDetected && effectiveLuma > 20,
           motionDetected,
           hasLandmarks: true,
         };
@@ -319,14 +425,41 @@ export class FaceMeshEngine {
       const meanR = sumR / pixelCount;
       const meanG = sumG / pixelCount;
       const meanB = sumB / pixelCount;
-      const luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
+      const rawLuma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
+      this.lastRawLuma = rawLuma;
+
+      let effectiveR = meanR;
+      let effectiveG = meanG;
+      let effectiveB = meanB;
+      let effectiveLuma = rawLuma;
+      let boostActive = false;
+
+      if (this.autoLowLightEnabled && rawLuma >= 15) {
+        const targetGain = FaceMeshEngine.computeTargetLightGain(rawLuma);
+        if (!this.hasInitialGain) {
+          this.smoothedGain = targetGain;
+          this.hasInitialGain = true;
+        } else {
+          this.smoothedGain = this.smoothedGain * 0.96 + targetGain * 0.04;
+        }
+        if (this.smoothedGain > 1.05) {
+          boostActive = true;
+          effectiveR = Math.min(255, meanR * this.smoothedGain);
+          effectiveG = Math.min(255, meanG * this.smoothedGain);
+          effectiveB = Math.min(255, meanB * this.smoothedGain);
+          effectiveLuma = 0.299 * effectiveR + 0.587 * effectiveG + 0.114 * effectiveB;
+        }
+      }
 
       // Validate skin tone locus: sufficient luminance and warm physiological reflectance
-      const isSkinLocus = luma >= 40 && meanR > 45 && meanR >= meanG;
+      const isSkinLocus = effectiveLuma >= 40 && effectiveR > 45 && effectiveR >= effectiveG;
 
       return {
-        foreheadRgb: [meanR, meanG, meanB],
-        luma,
+        foreheadRgb: [effectiveR, effectiveG, effectiveB],
+        luma: effectiveLuma,
+        rawLuma,
+        lowLightBoostActive: boostActive,
+        lightGain: Math.round(this.smoothedGain * 100) / 100,
         asymmetryDelta: 0.0,
         isTrackingValid: isSkinLocus,
         motionDetected: false,
@@ -559,6 +692,12 @@ export class FaceMeshEngine {
       this.offscreenCanvas = null;
       this.offscreenCtx = null;
     }
+    if (this.enhancedCanvas) {
+      this.enhancedCanvas.width = 0;
+      this.enhancedCanvas.height = 0;
+      this.enhancedCanvas = null;
+      this.enhancedCtx = null;
+    }
     this.isInitialized = false;
     this.isInitializing = false;
     this.isFaceMeshBusy = false;
@@ -566,5 +705,9 @@ export class FaceMeshEngine {
     this.resolveFramePromise = null;
     this.prevNasionX = -1;
     this.prevNasionY = -1;
+    this.smoothedGain = 1.0;
+    this.hasInitialGain = false;
+    this.lastRawLuma = 100.0;
+    this.lastLutGain = -1;
   }
 }

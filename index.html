@@ -511,17 +511,17 @@
       </section>
 
       <!-- TAB 2: MODE SWITCHER (Face rPPG vs Finger Capillary) -->
-      <section id="view-mode" class="tab-view" aria-label="Acquisition Mode">
+      <section id="view-mode" class="tab-view" aria-label="Scan Mode">
         <div class="tab-view-header">
-          <h2 class="tab-view-title">Acquisition Mode</h2>
-          <p class="tab-view-subtitle">Select optical sensor pipeline for non-invasive telemetry.</p>
+          <h2 class="tab-view-title">Scan Mode</h2>
+          <p class="tab-view-subtitle">Choose how you want to measure your vitals.</p>
         </div>
 
-        <div class="mode-cards-stack">
+        <div class="mode-cards-scroll">
           <button id="mode-card-face" class="liquid-glass-card mode-option-card active" type="button">
             <div class="mode-card-top">
               <div class="mode-card-title-group">
-                <span class="mode-card-name">Face rPPG</span>
+                <span class="mode-card-name">Face Scan</span>
                 <span class="mode-card-badge" id="badge-mode-face">Active</span>
               </div>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -530,18 +530,14 @@
               </svg>
             </div>
             <p class="mode-card-desc">
-              Front-facing camera extracts forehead chrominance pulse, breathing envelope, HRV metrics, and 468-point FAST stroke symmetry.
+              Contactless front camera scan for pulse, breathing, stress, and facial symmetry.
             </p>
-            <div class="mode-card-specs">
-              <span>Camera: Front (user)</span>
-              <span>Guide: Face Oval</span>
-            </div>
           </button>
 
           <button id="mode-card-finger" class="liquid-glass-card mode-option-card" type="button">
             <div class="mode-card-top">
               <div class="mode-card-title-group">
-                <span class="mode-card-name">Finger Capillary</span>
+                <span class="mode-card-name">Finger Pulse</span>
                 <span class="mode-card-badge" id="badge-mode-finger">Standby</span>
               </div>
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -550,128 +546,87 @@
               </svg>
             </div>
             <p class="mode-card-desc">
-              Rear camera paired with LED torch transillumination and strict optical contact gate (R &gt; 130, G &lt; 100, R/G &gt; 1.8).
+              Place your fingertip over the rear camera and flash for high-contrast pulse capture.
             </p>
-            <div class="mode-card-specs">
-              <span>Camera: Rear (environment)</span>
-              <span>Contact Gate: Active</span>
-            </div>
           </button>
         </div>
 
-        <div class="liquid-glass-card mode-torch-panel">
-          <div class="setting-info">
-            <span class="setting-name">Rear Torch Illumination</span>
-            <span id="mode-torch-status" class="setting-sub">Engages automatically during Finger Capillary scans</span>
-          </div>
-          <button id="btn-mode-torch" class="setting-toggle-btn" type="button">Torch: Off</button>
-        </div>
-
-        <button id="btn-mode-go-scan" class="primary-scan-pill" type="button">
-          Open Scanner &amp; Start
+        <button id="btn-mode-go-scan" class="primary-scan-pill mode-start-btn" type="button">
+          Start Scan
         </button>
       </section>
 
       <!-- TAB 3: HISTORY & BASELINES -->
-      <section id="view-history" class="tab-view" aria-label="History & Baselines">
+      <section id="view-history" class="tab-view" aria-label="History">
         <div class="tab-view-header row">
           <div>
-            <h2 class="tab-view-title">History &amp; Baselines</h2>
-            <p class="tab-view-subtitle">Local on-device session telemetry logs.</p>
+            <h2 class="tab-view-title">History</h2>
+            <p class="tab-view-subtitle">Saved on-device scan records.</p>
           </div>
           <div class="history-header-actions">
             <button id="btn-export-history" class="pill-action-btn" type="button">Export</button>
-            <button id="btn-clear-history" class="pill-action-btn danger" type="button">Clear All</button>
+            <button id="btn-clear-history" class="pill-action-btn danger" type="button">Clear</button>
           </div>
         </div>
 
         <div id="history-list" class="history-tab-list"></div>
       </section>
 
-      <!-- TAB 4: SETTINGS & DIAGNOSTICS -->
-      <section id="view-settings" class="tab-view" aria-label="Settings & Diagnostics">
+      <!-- TAB 4: SETTINGS -->
+      <section id="view-settings" class="tab-view" aria-label="Settings">
         <div class="tab-view-header">
-          <h2 class="tab-view-title">Settings &amp; Diagnostics</h2>
-          <p class="tab-view-subtitle">Hardware telemetry, camera constraints, and offline runtime status.</p>
+          <h2 class="tab-view-title">Settings</h2>
+          <p class="tab-view-subtitle">Smart lighting, voice summary, and app updates.</p>
         </div>
 
         <div class="diagnostics-scroll">
-          <div class="liquid-glass-card diag-card">
-            <div class="diag-row-title">Camera Resolution</div>
-            <div class="resolution-toggle-group" id="resolution-group">
-              <button type="button" class="res-btn" data-res="320x240">320×240</button>
-              <button type="button" class="res-btn active" data-res="640x480">640×480</button>
-              <button type="button" class="res-btn" data-res="1280x720">1280×720</button>
+          <div class="liquid-glass-card diag-control-row">
+            <div class="setting-info">
+              <span class="setting-name">Auto Low-Light Boost</span>
+              <span class="setting-sub">Automatically adapts exposure &amp; fill light in dim rooms</span>
             </div>
-          </div>
-
-          <div class="liquid-glass-card diag-card">
-            <div class="diag-kv-row">
-              <span class="diag-k">Live Pipeline FPS</span>
-              <span id="diag-fps" class="diag-v">-- FPS</span>
-            </div>
-            <div class="diag-kv-row">
-              <span class="diag-k">Active Camera</span>
-              <span id="diag-camera-res" class="diag-v">Idle</span>
-            </div>
-            <div class="diag-kv-row">
-              <span class="diag-k">Rear Torch Hardware</span>
-              <span id="diag-torch-support" class="diag-v">Unknown (Starts on scan)</span>
-            </div>
-            <div class="diag-kv-row">
-              <span class="diag-k">Offline Vision Model</span>
-              <span id="diag-offline-models" class="diag-v">Local FaceMesh WASM Ready</span>
-            </div>
-            <div class="diag-kv-row">
-              <span class="diag-k">Camera Permission</span>
-              <span id="diag-permission" class="diag-v">Checking...</span>
-            </div>
+            <button id="btn-toggle-autolight" class="setting-toggle-btn active" type="button">On</button>
           </div>
 
           <div class="liquid-glass-card diag-control-row">
             <div class="setting-info">
-              <span class="setting-name">Rear LED Torch</span>
-              <span class="setting-sub">Manual override for active rear stream</span>
+              <span class="setting-name">Voice Guidance</span>
+              <span class="setting-sub">Spoken summary after each completed scan</span>
             </div>
-            <button id="btn-toggle-torch" class="setting-toggle-btn" type="button">Off</button>
-          </div>
-
-          <div class="liquid-glass-card diag-control-row">
-            <div class="setting-info">
-              <span class="setting-name">Clinical Voice Guidance</span>
-              <span class="setting-sub">Spoken interpretation via Web Speech API</span>
-            </div>
-            <button id="btn-toggle-voice" class="setting-toggle-btn active" type="button">Active</button>
-          </div>
-
-          <div class="liquid-glass-card diag-control-row">
-            <div class="setting-info">
-              <span class="setting-name">Camera Permission Reset</span>
-              <span class="setting-sub">Verify or re-prompt OS camera access</span>
-            </div>
-            <button id="btn-request-permission" class="setting-toggle-btn" type="button">Check Access</button>
+            <button id="btn-toggle-voice" class="setting-toggle-btn active" type="button">On</button>
           </div>
 
           <!-- In-App Updates Card -->
           <div class="liquid-glass-card diag-card update-diag-card">
             <div class="diag-row-title">App Updates</div>
             <div class="diag-kv-row">
-              <span class="diag-k">Installed Version</span>
-              <span id="update-current-version" class="diag-v">v1.0.0</span>
+              <span class="diag-k">Version</span>
+              <span id="update-current-version" class="diag-v">v1.1.0</span>
             </div>
-            <div class="diag-kv-row">
-              <span class="diag-k">Unknown Sources</span>
-              <span id="update-permission-status" class="diag-v">Allowed</span>
+            <div class="diag-kv-row" id="update-permission-row">
+              <span class="diag-k">Install Permission</span>
+              <span id="update-permission-status" class="diag-v">Checking...</span>
             </div>
             <div class="update-action-row">
               <button id="btn-check-updates" class="primary-scan-pill update-action-btn" type="button">
                 Check for Updates
               </button>
               <button id="btn-open-source-settings" class="setting-toggle-btn" type="button" style="display: none;">
-                Settings
+                Allow
               </button>
             </div>
-            <div id="update-status-msg" class="update-status-note">Tap to verify latest APK release.</div>
+            <div id="update-status-msg" class="update-status-note">Checks tagemeds.vercel.app for new releases.</div>
+          </div>
+
+          <div class="liquid-glass-card diag-card">
+            <div class="diag-kv-row">
+              <span class="diag-k">Camera Access</span>
+              <span id="diag-permission" class="diag-v">Ready</span>
+            </div>
+            <div class="diag-kv-row">
+              <span class="diag-k">Processing</span>
+              <span id="diag-offline-models" class="diag-v">100% On-Device</span>
+            </div>
           </div>
         </div>
       </section>

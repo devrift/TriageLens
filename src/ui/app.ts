@@ -38,17 +38,12 @@ class TriageAppUI {
   private currentMode: ScanMode = 'face';
   private isStartingScan: boolean = false;
   private isVoiceEnabled: boolean = true;
-  private isTorchPreferred: boolean = false;
+  private isAutoLightEnabled: boolean = true;
 
   // Live telemetry freeze & 1.5s quality-drop reset state
   private isCalculationFrozen: boolean = false;
   private qualityDropTimer: ReturnType<typeof setTimeout> | null = null;
   private hasActiveSignalSamples: boolean = false;
-
-  // FPS measurement
-  private frameSampleCount: number = 0;
-  private lastFpsUpdatePerf: number = 0;
-  private measuredFps: number = 0;
 
   // Top Bar DOM
   private qualityPillEl!: HTMLElement;
@@ -94,8 +89,6 @@ class TriageAppUI {
   private modeCardFinger!: HTMLButtonElement;
   private badgeModeFace!: HTMLElement;
   private badgeModeFinger!: HTMLElement;
-  private btnModeTorch!: HTMLButtonElement;
-  private modeTorchStatus!: HTMLElement;
   private btnModeGoScan!: HTMLButtonElement;
 
   // History Tab DOM
@@ -103,16 +96,11 @@ class TriageAppUI {
   private btnExportHistory!: HTMLButtonElement;
   private btnClearHistory!: HTMLButtonElement;
 
-  // Settings & Diagnostics Tab DOM
-  private resBtns!: NodeListOf<HTMLButtonElement>;
-  private diagFpsEl!: HTMLElement;
-  private diagCameraResEl!: HTMLElement;
-  private diagTorchSupportEl!: HTMLElement;
+  // Settings Tab DOM
   private diagOfflineModelsEl!: HTMLElement;
   private diagPermissionEl!: HTMLElement;
-  private btnToggleTorch!: HTMLButtonElement;
+  private btnToggleAutoLight!: HTMLButtonElement;
   private btnToggleVoice!: HTMLButtonElement;
-  private btnRequestPermission!: HTMLButtonElement;
 
   // In-App Update DOM
   private updateCurrentVersionEl!: HTMLElement;
@@ -276,8 +264,6 @@ class TriageAppUI {
     this.modeCardFinger = document.getElementById('mode-card-finger') as HTMLButtonElement;
     this.badgeModeFace = document.getElementById('badge-mode-face') as HTMLElement;
     this.badgeModeFinger = document.getElementById('badge-mode-finger') as HTMLElement;
-    this.btnModeTorch = document.getElementById('btn-mode-torch') as HTMLButtonElement;
-    this.modeTorchStatus = document.getElementById('mode-torch-status') as HTMLElement;
     this.btnModeGoScan = document.getElementById('btn-mode-go-scan') as HTMLButtonElement;
 
     this.modeCardFace.addEventListener('click', () => this.selectMode('face', false));
@@ -286,8 +272,6 @@ class TriageAppUI {
       this.switchTab('scanner');
       this.startScan();
     });
-
-    this.btnModeTorch.addEventListener('click', () => this.toggleTorch());
 
     // History tab elements
     this.historyListEl = document.getElementById('history-list') as HTMLElement;
@@ -301,48 +285,30 @@ class TriageAppUI {
 
     this.btnExportHistory.addEventListener('click', () => this.exportHistoryJson());
 
-    // Settings & Diagnostics tab elements
-    this.resBtns = document.querySelectorAll('#resolution-group .res-btn');
-    this.diagFpsEl = document.getElementById('diag-fps') as HTMLElement;
-    this.diagCameraResEl = document.getElementById('diag-camera-res') as HTMLElement;
-    this.diagTorchSupportEl = document.getElementById('diag-torch-support') as HTMLElement;
+    // Settings tab elements
     this.diagOfflineModelsEl = document.getElementById('diag-offline-models') as HTMLElement;
     this.diagPermissionEl = document.getElementById('diag-permission') as HTMLElement;
-    this.btnToggleTorch = document.getElementById('btn-toggle-torch') as HTMLButtonElement;
+    this.btnToggleAutoLight = document.getElementById('btn-toggle-autolight') as HTMLButtonElement;
     this.btnToggleVoice = document.getElementById('btn-toggle-voice') as HTMLButtonElement;
-    this.btnRequestPermission = document.getElementById('btn-request-permission') as HTMLButtonElement;
 
-    this.resBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const resStr = btn.getAttribute('data-res') || '640x480';
-        const [wStr, hStr] = resStr.split('x');
-        const width = parseInt(wStr, 10) || 640;
-        const height = parseInt(hStr, 10) || 480;
-
-        this.resBtns.forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.coordinator.setCameraResolution(width, height);
-        this.refreshDiagnostics();
-
-        if (this.coordinator.isScanRunning()) {
-          this.stopScan();
-          setTimeout(() => this.startScan(), 150);
-        }
-      });
+    this.btnToggleAutoLight?.addEventListener('click', () => {
+      this.isAutoLightEnabled = !this.isAutoLightEnabled;
+      this.coordinator.setAutoLowLightBoost(this.isAutoLightEnabled);
+      this.btnToggleAutoLight.classList.toggle('active', this.isAutoLightEnabled);
+      this.btnToggleAutoLight.textContent = this.isAutoLightEnabled ? 'On' : 'Off';
+      if (!this.isAutoLightEnabled) {
+        this.cameraPillFrame.classList.remove('low-light-fill');
+      }
     });
 
-    this.btnToggleTorch.addEventListener('click', () => this.toggleTorch());
-
-    this.btnToggleVoice.addEventListener('click', () => {
+    this.btnToggleVoice?.addEventListener('click', () => {
       this.isVoiceEnabled = !this.isVoiceEnabled;
       this.btnToggleVoice.classList.toggle('active', this.isVoiceEnabled);
-      this.btnToggleVoice.textContent = this.isVoiceEnabled ? 'Active' : 'Muted';
+      this.btnToggleVoice.textContent = this.isVoiceEnabled ? 'On' : 'Muted';
       if (!this.isVoiceEnabled) {
         stopSpeaking();
       }
     });
-
-    this.btnRequestPermission.addEventListener('click', () => this.requestCameraPermissionCheck());
 
     // In-App Update DOM elements
     this.updateCurrentVersionEl = document.getElementById('update-current-version') as HTMLElement;
@@ -463,26 +429,6 @@ class TriageAppUI {
     }
   }
 
-  private async toggleTorch(): Promise<void> {
-    this.isTorchPreferred = !this.isTorchPreferred;
-    const camMgr = this.coordinator.getCameraManager();
-    let actualState = this.isTorchPreferred;
-
-    if (camMgr.getStream()) {
-      const ok = await camMgr.setTorch(this.isTorchPreferred);
-      actualState = camMgr.isTorchOn();
-      if (!ok && this.isTorchPreferred) {
-        this.modeTorchStatus.textContent = 'Torch hardware unavailable on active lens';
-      }
-    }
-
-    this.btnModeTorch.classList.toggle('active', actualState);
-    this.btnModeTorch.textContent = actualState ? 'Torch: On' : 'Torch: Off';
-    this.btnToggleTorch.classList.toggle('active', actualState);
-    this.btnToggleTorch.textContent = actualState ? 'On' : 'Off';
-    this.refreshDiagnostics();
-  }
-
   private initCoordinatorCallbacks(): void {
     this.coordinator.setCallbacks({
       onStateChange: (state: TriageState) => this.handleStateChange(state),
@@ -511,9 +457,8 @@ class TriageAppUI {
     this.btnPrimaryScan.textContent = 'Stop Scan';
     this.btnPrimaryScan.classList.add('scanning');
     this.cameraPillFrame.classList.add('scanning');
+    this.cameraPillFrame.classList.remove('low-light-fill');
     this.scanStartPerfTime = performance.now();
-    this.lastFpsUpdatePerf = performance.now();
-    this.frameSampleCount = 0;
 
     try {
       await this.coordinator.startScan(this.currentMode, this.videoEl);
@@ -567,9 +512,7 @@ class TriageAppUI {
     this.progressBar.style.width = '0%';
     this.btnPrimaryScan.textContent = 'Initiate Scan';
     this.btnPrimaryScan.classList.remove('scanning');
-    this.cameraPillFrame.classList.remove('scanning');
-    this.measuredFps = 0;
-    if (this.diagFpsEl) this.diagFpsEl.textContent = '-- FPS';
+    this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
   }
 
   private setCalibratingDisplay(): void {
@@ -655,7 +598,7 @@ class TriageAppUI {
         this.cameraStatusText.textContent = 'Scan Complete';
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
-        this.cameraPillFrame.classList.remove('scanning');
+        this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
         this.pulseIconEl?.classList.remove('heart-pulse');
         this.hasActiveSignalSamples = false;
         break;
@@ -665,7 +608,7 @@ class TriageAppUI {
         this.cameraStatusText.textContent = 'Scan Interrupted — Tap Initiate Scan';
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
-        this.cameraPillFrame.classList.remove('scanning');
+        this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
         this.resetMetricsOnlyToNA();
         this.hasActiveSignalSamples = false;
         this.waveformPoints.length = 0;
@@ -680,18 +623,7 @@ class TriageAppUI {
       this.waveformPoints.shift();
     }
 
-    // Track real FPS
-    this.frameSampleCount++;
     const now = performance.now();
-    if (now - this.lastFpsUpdatePerf >= 1000) {
-      this.measuredFps = Math.round((this.frameSampleCount * 1000) / (now - this.lastFpsUpdatePerf));
-      this.frameSampleCount = 0;
-      this.lastFpsUpdatePerf = now;
-      if (this.diagFpsEl) {
-        this.diagFpsEl.textContent = `${this.measuredFps} FPS`;
-      }
-    }
-
     if (this.coordinator.getState() === 'ACQUIRING') {
       const elapsed = now - this.scanStartPerfTime;
       const remainingSec = Math.max(1, Math.ceil((15000 - elapsed) / 1000));
@@ -706,14 +638,27 @@ class TriageAppUI {
   private handleQualityDiagnostic(diag: QualityDiagnostic): void {
     const state = this.coordinator.getState();
 
+    // Auto low-light screen fill aura when room lighting is dim in Face mode
+    const shouldGlowFill =
+      this.isAutoLightEnabled &&
+      this.currentMode === 'face' &&
+      this.coordinator.isScanRunning() &&
+      (Boolean(diag.lowLightBoostActive) ||
+        (diag.rawLuma !== undefined && diag.rawLuma >= 12 && diag.rawLuma < 65));
+    this.cameraPillFrame.classList.toggle('low-light-fill', shouldGlowFill);
+
     if (diag.isAcceptable) {
       this.clearQualityDropTimer();
       this.isCalculationFrozen = false;
       this.statusDotEl.className = 'status-dot';
       if (state === 'CALIBRATING') {
-        this.qualityTextEl.textContent = 'Signal: Calibrating';
+        this.qualityTextEl.textContent = diag.lowLightBoostActive
+          ? 'Low-Light Boost Active'
+          : 'Signal: Calibrating';
       } else if (state === 'ACQUIRING') {
-        this.qualityTextEl.textContent = 'Signal: Acceptable';
+        this.qualityTextEl.textContent = diag.lowLightBoostActive
+          ? 'Auto-Light Active'
+          : 'Signal: Acceptable';
       }
       return;
     }
@@ -958,57 +903,24 @@ class TriageAppUI {
   }
 
   private async refreshDiagnostics(): Promise<void> {
-    if (!this.diagCameraResEl) return;
-
-    const camDiag = this.coordinator.getCameraManager().getDiagnostics();
-    if (camDiag.active) {
-      this.diagCameraResEl.textContent = `${camDiag.width}×${camDiag.height} (${camDiag.facingMode})`;
-      this.diagTorchSupportEl.textContent = camDiag.torchSupported
-        ? camDiag.torchOn ? 'Supported (On)' : 'Supported (Off)'
-        : 'Not Supported on Active Lens';
-    } else {
-      const pref = this.coordinator.getCameraResolution();
-      this.diagCameraResEl.textContent = `Idle (${pref.width}×${pref.height} configured)`;
-      this.diagTorchSupportEl.textContent = 'Ready (Checks on active stream)';
+    if (this.diagOfflineModelsEl) {
+      const faceStatus = this.coordinator.getFaceEngineStatus();
+      this.diagOfflineModelsEl.textContent = faceStatus.mediaPipeActive
+        ? '100% On-Device (468-pt Mesh)'
+        : '100% On-Device';
     }
 
-    this.diagFpsEl.textContent = this.measuredFps > 0 ? `${this.measuredFps} FPS` : '-- FPS';
-
-    const faceStatus = this.coordinator.getFaceEngineStatus();
-    if (faceStatus.mediaPipeActive) {
-      this.diagOfflineModelsEl.textContent = '468-pt MediaPipe Mesh Active';
-    } else if (faceStatus.fallbackActive) {
-      this.diagOfflineModelsEl.textContent = 'Optical Forehead ROI Active';
-    } else {
-      this.diagOfflineModelsEl.textContent = 'Local FaceMesh WASM Ready';
-    }
-
+    if (!this.diagPermissionEl) return;
     try {
       if (navigator.permissions && navigator.permissions.query) {
         const res = await navigator.permissions.query({ name: 'camera' as PermissionName });
         this.diagPermissionEl.textContent = res.state.charAt(0).toUpperCase() + res.state.slice(1);
       } else {
-        this.diagPermissionEl.textContent = 'Managed by OS';
+        this.diagPermissionEl.textContent = 'Ready';
       }
     } catch {
-      this.diagPermissionEl.textContent = 'Managed by OS';
+      this.diagPermissionEl.textContent = 'Ready';
     }
-  }
-
-  private async requestCameraPermissionCheck(): Promise<void> {
-    this.btnRequestPermission.textContent = 'Checking...';
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      stream.getTracks().forEach((t) => t.stop());
-      this.diagPermissionEl.textContent = 'Granted';
-      this.btnRequestPermission.textContent = 'Granted';
-    } catch (err: any) {
-      this.diagPermissionEl.textContent = err?.name === 'NotAllowedError' ? 'Denied' : 'Unavailable';
-      this.btnRequestPermission.textContent = 'Retry Access';
-    }
-    setTimeout(() => {
-      this.btnRequestPermission.textContent = 'Check Access';
-    }, 2000);
   }
 
   /**
@@ -1230,10 +1142,13 @@ class TriageAppUI {
       }
     }
 
-    // Sync modal warning box state if modal is open
+    // Sync modal warning box & CTA state if modal is open
     if (this.modalUnknownSourceWarning && this.activePendingUpdate) {
       const requiresPermission = isNative && !canInstall;
       this.modalUnknownSourceWarning.style.display = requiresPermission ? 'flex' : 'none';
+      if (this.modalBtnInstall && !this.modalBtnInstall.disabled) {
+        this.modalBtnInstall.textContent = requiresPermission ? 'Authorize & Install' : 'Download & Install';
+      }
     }
   }
 

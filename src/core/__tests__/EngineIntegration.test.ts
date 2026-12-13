@@ -260,6 +260,21 @@ describe('Engine Integration & Subsystem Tests', () => {
     });
   });
 
+  describe('Auto Low-Light Compensation Engine', () => {
+    it('computes safe bounded gain for dim rooms while rejecting pitch black or over-bright scenes', () => {
+      // Pitch black covered lens -> no gain (stays rejected)
+      expect(FaceMeshEngine.computeTargetLightGain(5)).toBe(1.0);
+      // Dim evening room (luma ~ 35) -> amplifies smoothly up to 3.0x target 105
+      const dimGain = FaceMeshEngine.computeTargetLightGain(35);
+      expect(dimGain).toBeCloseTo(3.0, 2);
+      // Moderate indoor light (luma ~ 60) -> gentle 1.75x gain
+      const modGain = FaceMeshEngine.computeTargetLightGain(60);
+      expect(modGain).toBeCloseTo(1.75, 2);
+      // Well-lit daytime (luma >= 85) -> neutral 1.0x gain
+      expect(FaceMeshEngine.computeTargetLightGain(120)).toBe(1.0);
+    });
+  });
+
   describe('HRV & Rhythm Real Calculation', () => {
     it('computes real IBI stats (SDNN, RMSSD, CV) from steady 75 BPM sinus peaks', () => {
       const detector = new PeakDetector();

@@ -75,16 +75,37 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release with APK
+      - name: Prepare Release APK Assets
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/triage-lens.apk
+
+      - name: Publish Latest APK Release
+        uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: latest-apk
+          name: "TriageLens Android APK (Latest)"
+          body: "Latest compiled Android APK synced with main branch (v1.1.0 / Build 3)."
+          draft: false
+          prerelease: false
+          files: |
+            android/app/build/outputs/apk/debug/triage-lens.apk
+            android/app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Update Legacy Release Tag
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main'
         with:
           tag_name: v1.0.0-apk
-          name: "TriageLens Mobile Android APK v1.0.0"
+          name: "TriageLens Mobile Android APK v1.1.0"
           body: "Official Android APK build for TriageLens (offline-first vital sign telemetry engine)."
           draft: false
           prerelease: false
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            android/app/build/outputs/apk/debug/triage-lens.apk
+            android/app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
