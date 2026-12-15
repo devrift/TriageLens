@@ -58,6 +58,18 @@ export function sanitizeProfileSex(input: unknown): ProfileSex {
     : '';
 }
 
+/**
+ * A profile is complete only when every onboarding field has a valid value.
+ * "Prefer not to say" is a valid, explicit choice for sex.
+ */
+export function isProfileComplete(profile: UserProfile): boolean {
+  return (
+    sanitizeProfileName(profile.name).length > 0 &&
+    sanitizeProfileAge(profile.age) !== null &&
+    sanitizeProfileSex(profile.sex) !== ''
+  );
+}
+
 export function loadUserProfile(): UserProfile {
   const storage = storageAvailable();
   if (!storage) return { ...EMPTY_USER_PROFILE };

@@ -34,9 +34,12 @@ import {
 } from '../services/triageCompanion';
 import { UpdateService, UpdateCheckResult } from '../services/updateService';
 import {
+  isProfileComplete,
   loadUserProfile,
   saveUserProfile,
   sanitizeProfileAge,
+  sanitizeProfileName,
+  sanitizeProfileSex,
   type ProfileSex,
 } from '../services/userProfile';
 
@@ -217,6 +220,16 @@ class TriageAppUI {
     this.initOnboarding();
   }
 
+  private haptic(pattern: number | number[]): void {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(pattern);
+      }
+    } catch {
+      // Ignore devices without vibration support
+    }
+  }
+
   private initOnboarding(): void {
     const overlay = document.getElementById('onboarding-overlay');
     if (!overlay) return;
@@ -234,19 +247,66 @@ class TriageAppUI {
     const errorEl = document.getElementById('ob-error');
     const summaryName = document.getElementById('profile-summary-name');
     const summaryAge = document.getElementById('profile-summary-age');
+    const summarySex = document.getElementById('profile-summary-sex');
+    const profileLine = document.getElementById('drawer-profile-line');
+    const slides = Array.from(overlay.querySelectorAll<HTMLElement>('.ob-slide'));
+    const dots = Array.from(overlay.querySelectorAll<HTMLElement>('.ob-dot'));
+    const tutPrev = document.getElementById('ob-tutorial-back');
+    const tutNext = document.getElementById('ob-tut-next');
+    const finishBtn = document.getElementById('ob-finish');
+    const totalSlides = slides.length > 0 ? slides.length : 1;
+
+    const sexLabels: Record<ProfileSex, string> = {
+      '': 'Not set',
+      female: 'Female',
+      male: 'Male',
+      other: 'Other',
+      prefer_not: 'Prefer not to say',
+    };
 
     let profile = loadUserProfile();
     let fromSettings = false;
+    let tutorialSlide = 1;
 
     const renderSummary = () => {
       if (summaryName) summaryName.textContent = profile.name || 'Not set';
       if (summaryAge) summaryAge.textContent = profile.age !== null ? `${profile.age} years` : 'Not set';
+      if (summarySex) summarySex.textContent = sexLabels[profile.sex] ?? 'Not set';
+      if (profileLine) profileLine.textContent = profile.name ? `Prepared for ${profile.name}` : '';
     };
 
     const prefillInputs = () => {
       if (nameInput) nameInput.value = profile.name;
       if (ageInput) ageInput.value = profile.age !== null ? String(profile.age) : '';
       if (sexSelect) sexSelect.value = profile.sex;
+    };
+
+    const showError = (message: string) => {
+      if (!errorEl) return;
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+    };
+
+    const showTutorialSlide = (index: number) => {
+      tutorialSlide = Math.min(totalSlides, Math.max(1, index));
+      slides.forEach((slide, i) => {
+        slide.hidden = i + 1 !== tutorialSlide;
+      });
+      dots.forEach((dot, i) => {
+        dot.classList.toggle('active', i + 1 === tutorialSlide);
+        dot.classList.toggle('done', i + 1 < tutorialSlide);
+      });
+      if (tutPrev) {
+        tutPrev.textContent = tutorialSlide === 1 ? (fromSettings ? 'Close' : 'Back') : 'Previous';
+      }
+      if (tutNext) tutNext.hidden = tutorialSlide === totalSlides;
+      if (finishBtn) finishBtn.hidden = tutorialSlide !== totalSlides;
+      const activeSlide = slides[tutorialSlide - 1];
+      if (activeSlide) {
+        activeSlide.classList.remove('ob-slide-in');
+        void activeSlide.offsetWidth;
+        activeSlide.classList.add('ob-slide-in');
+      }
     };
 
     const showStep = (step: number) => {
@@ -258,9 +318,13 @@ class TriageAppUI {
       }
       if (progressFill) progressFill.style.width = `${Math.round((step / 3) * 100)}%`;
       if (errorEl) errorEl.hidden = true;
-      if (step === 2) nameInput?.focus();
-      if (step === 3) document.getElementById('ob-finish')?.focus();
+      if (step === 2) setTimeout(() => nameInput?.focus(), 80);
+      if (step === 3) {
+        showTutorialSlide(1);
+        setTimeout(() => tutNext?.focus(), 80);
+      }
       overlay.scrollTop = 0;
+      this.haptic(10);
     };
 
     const openOverlay = (step: number, openedFromSettings: boolean) => {
@@ -279,33 +343,43 @@ class TriageAppUI {
     };
 
     const readProfileFromInputs = (): { ok: boolean; age: number | null; name: string; sex: ProfileSex } => {
+      const name = sanitizeProfileName(nameInput?.value ?? '');
+      if (!name) {
+        showError('Please enter your first name to continue.');
+        nameInput?.focus();
+        this.haptic([12, 40, 12]);
+        return { ok: false, age: null, name: '', sex: '' };
+      }
       const rawAge = ageInput?.value.trim() ?? '';
       const parsedAge = sanitizeProfileAge(rawAge);
-      if (rawAge !== '' && parsedAge === null) {
-        if (errorEl) {
-          errorEl.textContent = 'Please enter an age between 1 and 120, or leave it empty.';
-          errorEl.hidden = false;
-        }
+      if (rawAge === '' || parsedAge === null) {
+        showError('Please enter an age between 1 and 120.');
         ageInput?.focus();
+        this.haptic([12, 40, 12]);
+        return { ok: false, age: null, name: '', sex: '' };
+      }
+      const sex = sanitizeProfileSex(sexSelect?.value ?? '');
+      if (!sex) {
+        showError('Please choose one option for sex. Choose "Prefer not to say" if you prefer.');
+        sexSelect?.focus();
+        this.haptic([12, 40, 12]);
         return { ok: false, age: null, name: '', sex: '' };
       }
       if (errorEl) errorEl.hidden = true;
-      return {
-        ok: true,
-        age: parsedAge,
-        name: nameInput?.value ?? '',
-        sex: (sexSelect?.value ?? '') as ProfileSex,
-      };
+      return { ok: true, age: parsedAge, name, sex };
     };
+
+    const clearError = () => {
+      if (errorEl) errorEl.hidden = true;
+    };
+    nameInput?.addEventListener('input', clearError);
+    ageInput?.addEventListener('input', clearError);
+    sexSelect?.addEventListener('change', clearError);
 
     document.getElementById('ob-start')?.addEventListener('click', () => showStep(2));
     document.getElementById('ob-profile-back')?.addEventListener('click', () => {
       if (fromSettings) closeOverlay();
       else showStep(1);
-    });
-    document.getElementById('ob-tutorial-back')?.addEventListener('click', () => {
-      if (fromSettings) closeOverlay();
-      else showStep(2);
     });
 
     document.getElementById('ob-profile-next')?.addEventListener('click', () => {
@@ -322,15 +396,29 @@ class TriageAppUI {
       else showStep(3);
     });
 
-    document.getElementById('ob-finish')?.addEventListener('click', () => {
+    tutPrev?.addEventListener('click', () => {
+      if (tutorialSlide > 1) showTutorialSlide(tutorialSlide - 1);
+      else if (fromSettings) closeOverlay();
+      else showStep(2);
+    });
+
+    tutNext?.addEventListener('click', () => {
+      if (tutorialSlide < totalSlides) showTutorialSlide(tutorialSlide + 1);
+    });
+
+    finishBtn?.addEventListener('click', () => {
       const inputs = readProfileFromInputs();
-      if (!inputs.ok) return;
+      if (!inputs.ok) {
+        showStep(2);
+        return;
+      }
       profile = saveUserProfile({
         name: inputs.name,
         age: inputs.age,
         sex: inputs.sex,
         onboarded: true,
       });
+      this.haptic([16, 30, 16]);
       closeOverlay();
     });
 
@@ -340,23 +428,26 @@ class TriageAppUI {
         document.getElementById('ob-profile-next')?.click();
       }
     });
+    nameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        ageInput?.focus();
+      }
+    });
 
     document.getElementById('btn-edit-profile')?.addEventListener('click', () => openOverlay(2, true));
-    document.getElementById('btn-replay-tutorial')?.addEventListener('click', () => {
-      // In replay mode the tutorial Back button closes the overlay.
-      fromSettings = true;
-      profile = loadUserProfile();
-      prefillInputs();
-      overlay.hidden = false;
-      document.body.style.overflow = 'hidden';
-      showStep(3);
-      fromSettings = true;
+    document.getElementById('btn-replay-tutorial')?.addEventListener('click', () => openOverlay(3, true));
+
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && fromSettings) closeOverlay();
     });
 
     renderSummary();
 
     if (!profile.onboarded) {
       openOverlay(1, false);
+    } else if (!isProfileComplete(profile)) {
+      openOverlay(2, false);
     }
   }
 
@@ -1021,256 +1112,7 @@ class TriageAppUI {
       scheduleFrame();
     }, { passive: true });
 
-    this.initLandingAmbient(landing);
     updateScrollVars();
-  }
-
-  private initLandingAmbient(landing: HTMLElement): void {
-    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    const progressEl = document.getElementById('landing-progress');
-    const navEl = landing.querySelector<HTMLElement>('.aerium-nav-bar');
-
-    const updateProgress = () => {
-      const doc = document.documentElement;
-      const max = Math.max(1, doc.scrollHeight - window.innerHeight);
-      const pct = Math.min(100, Math.max(0, (window.scrollY / max) * 100));
-      if (progressEl) progressEl.style.width = `${pct.toFixed(2)}%`;
-      if (navEl) navEl.classList.toggle('is-scrolled', window.scrollY > 24);
-    };
-    window.addEventListener('scroll', updateProgress, { passive: true });
-    updateProgress();
-
-    // Cursor spotlight + card edge glow
-    let spotRaf = 0;
-    let pointerX = 0;
-    let pointerY = 0;
-    landing.addEventListener('pointermove', (e) => {
-      pointerX = e.clientX;
-      pointerY = e.clientY;
-      if (spotRaf) return;
-      spotRaf = requestAnimationFrame(() => {
-        spotRaf = 0;
-        landing.style.setProperty('--mx', `${pointerX}px`);
-        landing.style.setProperty('--my', `${pointerY}px`);
-        const cards = landing.querySelectorAll<HTMLElement>('.stat-column, .how-card, .bento-card, .tech-card');
-        cards.forEach((card) => {
-          const r = card.getBoundingClientRect();
-          if (pointerX >= r.left && pointerX <= r.right && pointerY >= r.top && pointerY <= r.bottom) {
-            card.style.setProperty('--tx', `${pointerX - r.left}px`);
-            card.style.setProperty('--ty', `${pointerY - r.top}px`);
-          }
-        });
-      });
-    }, { passive: true });
-
-    // 3D tilt cards
-    if (!reducedMotion) {
-      landing.querySelectorAll<HTMLElement>('[data-tilt], .tech-card, .bento-card').forEach((card) => {
-        let raf = 0;
-        let rx = 0;
-        let ry = 0;
-        let targetRx = 0;
-        let targetRy = 0;
-        const tick = () => {
-          rx += (targetRx - rx) * 0.16;
-          ry += (targetRy - ry) * 0.16;
-          card.style.transform = `perspective(900px) rotateX(${rx.toFixed(3)}deg) rotateY(${ry.toFixed(3)}deg) translateY(${targetRx === 0 && targetRy === 0 ? 0 : -4}px)`;
-          if (Math.abs(targetRx - rx) > 0.01 || Math.abs(targetRy - ry) > 0.01) {
-            raf = requestAnimationFrame(tick);
-          } else {
-            raf = 0;
-            if (targetRx === 0 && targetRy === 0) card.style.transform = '';
-          }
-        };
-        const schedule = () => { if (!raf) raf = requestAnimationFrame(tick); };
-        card.addEventListener('pointermove', (e) => {
-          const r = card.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return;
-          targetRy = ((e.clientX - r.left) / r.width - 0.5) * 10;
-          targetRx = ((e.clientY - r.top) / r.height - 0.5) * -8;
-          schedule();
-        }, { passive: true });
-        card.addEventListener('pointerleave', () => {
-          targetRx = 0;
-          targetRy = 0;
-          schedule();
-        }, { passive: true });
-      });
-    }
-
-    // Particle field
-    const particleCanvas = document.getElementById('landing-particles') as HTMLCanvasElement | null;
-    if (particleCanvas && !reducedMotion) {
-      const pctx = particleCanvas.getContext('2d');
-      if (pctx) {
-        type Dot = { x: number; y: number; vx: number; vy: number; r: number; a: number; phase: number };
-        let dots: Dot[] = [];
-        let pw = 0;
-        let ph = 0;
-        const setup = () => {
-          const dpr = Math.min(2, window.devicePixelRatio || 1);
-          pw = window.innerWidth;
-          ph = window.innerHeight;
-          particleCanvas.width = Math.max(1, Math.floor(pw * dpr));
-          particleCanvas.height = Math.max(1, Math.floor(ph * dpr));
-          pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const count = pw < 720 ? 32 : 64;
-          dots = Array.from({ length: count }, () => ({
-            x: Math.random() * pw,
-            y: Math.random() * ph,
-            vx: (Math.random() - 0.5) * 0.22,
-            vy: (Math.random() - 0.5) * 0.22,
-            r: 0.6 + Math.random() * 1.5,
-            a: 0.18 + Math.random() * 0.42,
-            phase: Math.random() * Math.PI * 2,
-          }));
-        };
-        setup();
-        window.addEventListener('resize', setup, { passive: true });
-        let t = 0;
-        const drawParticles = () => {
-          if (document.hidden) {
-            requestAnimationFrame(drawParticles);
-            return;
-          }
-          t += 0.016;
-          pctx.clearRect(0, 0, pw, ph);
-          for (let i = 0; i < dots.length; i++) {
-            const d = dots[i];
-            d.x += d.vx;
-            d.y += d.vy + Math.sin(t + d.phase) * 0.05;
-            if (d.x < -10) d.x = pw + 10;
-            if (d.x > pw + 10) d.x = -10;
-            if (d.y < -10) d.y = ph + 10;
-            if (d.y > ph + 10) d.y = -10;
-            const twinkle = 0.65 + Math.sin(t * 1.6 + d.phase) * 0.35;
-            pctx.beginPath();
-            pctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-            pctx.fillStyle = `rgba(150, 225, 255, ${(d.a * twinkle).toFixed(3)})`;
-            pctx.fill();
-            for (let j = i + 1; j < dots.length; j++) {
-              const o = dots[j];
-              const dx = d.x - o.x;
-              const dy = d.y - o.y;
-              const dist2 = dx * dx + dy * dy;
-              if (dist2 < 130 * 130) {
-                const alpha = (1 - Math.sqrt(dist2) / 130) * 0.12;
-                pctx.beginPath();
-                pctx.moveTo(d.x, d.y);
-                pctx.lineTo(o.x, o.y);
-                pctx.strokeStyle = `rgba(120, 210, 255, ${alpha.toFixed(3)})`;
-                pctx.lineWidth = 0.7;
-                pctx.stroke();
-              }
-            }
-          }
-          requestAnimationFrame(drawParticles);
-        };
-        requestAnimationFrame(drawParticles);
-      }
-    }
-
-    // Demo pulse waveform (labelled as demo in the UI)
-    const waveCanvas = document.getElementById('demo-wave-canvas') as HTMLCanvasElement | null;
-    if (waveCanvas) {
-      const wctx = waveCanvas.getContext('2d');
-      if (wctx) {
-        let cw = 0;
-        let ch = 0;
-        const fit = () => {
-          const rect = waveCanvas.getBoundingClientRect();
-          const dpr = Math.min(2, window.devicePixelRatio || 1);
-          cw = Math.max(1, rect.width);
-          ch = Math.max(1, rect.height);
-          waveCanvas.width = Math.floor(cw * dpr);
-          waveCanvas.height = Math.floor(ch * dpr);
-          wctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        };
-        fit();
-        window.addEventListener('resize', fit, { passive: true });
-        let t0 = performance.now();
-        const drawWave = (now: number) => {
-          if (!document.hidden) {
-            const elapsed = (now - t0) / 1000;
-            wctx.clearRect(0, 0, cw, ch);
-            wctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-            wctx.lineWidth = 1;
-            for (let gx = 0; gx < cw; gx += 36) {
-              wctx.beginPath();
-              wctx.moveTo(gx + 0.5, 0);
-              wctx.lineTo(gx + 0.5, ch);
-              wctx.stroke();
-            }
-            for (let gy = 0; gy < ch; gy += 36) {
-              wctx.beginPath();
-              wctx.moveTo(0, gy + 0.5);
-              wctx.lineTo(cw, gy + 0.5);
-              wctx.stroke();
-            }
-            const mid = ch * 0.56;
-            const beat = (phase: number) => {
-              const p = phase - Math.floor(phase);
-              if (p < 0.08) return Math.sin((p / 0.08) * Math.PI) * 0.16;
-              if (p > 0.2 && p < 0.26) return -Math.sin(((p - 0.2) / 0.06) * Math.PI) * 0.14;
-              if (p > 0.26 && p < 0.34) return Math.sin(((p - 0.26) / 0.08) * Math.PI) * 0.52;
-              if (p > 0.34 && p < 0.42) return -Math.sin(((p - 0.42) / 0.08) * Math.PI) * 0.26;
-              if (p > 0.5 && p < 0.66) return Math.sin(((p - 0.5) / 0.16) * Math.PI) * 0.12;
-              return 0;
-            };
-            const speed = 0.42;
-            const cycles = 2.4;
-            const drawPath = (width: number, color: string, blur: number) => {
-              wctx.beginPath();
-              for (let x = 0; x <= cw; x += 2) {
-                const u = x / cw;
-                const amp = beat(u * cycles - elapsed * speed);
-                const y = mid - amp * ch * 0.62;
-                if (x === 0) wctx.moveTo(x, y);
-                else wctx.lineTo(x, y);
-              }
-              wctx.strokeStyle = color;
-              wctx.lineWidth = width;
-              wctx.lineJoin = 'round';
-              wctx.lineCap = 'round';
-              wctx.shadowColor = 'rgba(90, 220, 255, 0.9)';
-              wctx.shadowBlur = blur;
-              wctx.stroke();
-              wctx.shadowBlur = 0;
-            };
-            drawPath(6, 'rgba(90, 220, 255, 0.22)', 18);
-            drawPath(2.2, 'rgba(235, 250, 255, 0.96)', 10);
-            const headX = cw;
-            const headY = mid - beat(cycles - elapsed * speed) * ch * 0.62;
-            wctx.beginPath();
-            wctx.arc(headX, headY, 4.2, 0, Math.PI * 2);
-            wctx.fillStyle = '#8fe5ff';
-            wctx.shadowColor = '#5adcff';
-            wctx.shadowBlur = 16;
-            wctx.fill();
-            wctx.shadowBlur = 0;
-          }
-          requestAnimationFrame(drawWave);
-        };
-        t0 = performance.now();
-        requestAnimationFrame(drawWave);
-      }
-    }
-
-    // Magnetic primary buttons
-    if (!reducedMotion) {
-      landing.querySelectorAll<HTMLElement>('.aerium-cta-primary, .aerium-btn-glow').forEach((btn) => {
-        btn.addEventListener('pointermove', (e) => {
-          const r = btn.getBoundingClientRect();
-          if (r.width <= 0 || r.height <= 0) return;
-          const dx = ((e.clientX - r.left) / r.width - 0.5) * 8;
-          const dy = ((e.clientY - r.top) / r.height - 0.5) * 6;
-          btn.style.translate = `${dx.toFixed(2)}px ${dy.toFixed(2)}px`;
-        }, { passive: true });
-        btn.addEventListener('pointerleave', () => {
-          btn.style.translate = '';
-        }, { passive: true });
-      });
-    }
   }
 
   public switchTab(tab: AppTab): void {
@@ -1382,6 +1224,7 @@ class TriageAppUI {
       }
       this.syncTorchToggleUi();
       this.refreshDiagnostics();
+      this.haptic(12);
     } catch (err: any) {
       if (reqId !== this.scanRequestSeq) {
         this.coordinator.stopProcessing();
@@ -1729,6 +1572,7 @@ class TriageAppUI {
   private async handleScanComplete(rawTelemetry: VitalsTelemetry): Promise<void> {
     this.clearQualityDropTimer();
     this.isCalculationFrozen = false;
+    this.haptic([14, 40, 14]);
 
     // Normalize monotonic timestamps (< 1e12 ms) to real Unix epoch ms for accurate History & Baseline deltas
     const telemetry: VitalsTelemetry =

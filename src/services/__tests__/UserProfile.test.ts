@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import {
   EMPTY_USER_PROFILE,
   USER_PROFILE_STORAGE_KEY,
+  isProfileComplete,
   loadUserProfile,
   sanitizeProfileAge,
   sanitizeProfileName,
@@ -60,6 +61,15 @@ describe('userProfile onboarding storage', () => {
     expect(sanitizeProfileSex('other')).toBe('other');
     expect(sanitizeProfileSex('prefer_not')).toBe('prefer_not');
     expect(sanitizeProfileSex('anything')).toBe('');
+  });
+
+  it('requires name, age, and a sex choice (prefer not to say counts as a choice)', () => {
+    expect(isProfileComplete({ name: 'Alex', age: 34, sex: 'male', onboarded: true })).toBe(true);
+    expect(isProfileComplete({ name: 'Alex', age: 34, sex: 'prefer_not', onboarded: true })).toBe(true);
+    expect(isProfileComplete({ name: '', age: 34, sex: 'male', onboarded: true })).toBe(false);
+    expect(isProfileComplete({ name: 'Alex', age: null, sex: 'male', onboarded: true })).toBe(false);
+    expect(isProfileComplete({ name: 'Alex', age: 34, sex: '', onboarded: true })).toBe(false);
+    expect(isProfileComplete({ name: '   ', age: 34, sex: 'female', onboarded: false })).toBe(false);
   });
 
   it('ignores corrupt storage data', () => {

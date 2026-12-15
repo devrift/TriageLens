@@ -2478,9 +2478,21 @@ button.liquid-glass-card:active,
 
 .drawer-title-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 4px 7px;
   min-width: 0;
+}
+
+.drawer-profile-line {
+  flex-basis: 100%;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: rgba(143, 229, 255, 0.82);
+}
+
+.drawer-profile-line:empty {
+  display: none;
 }
 
 .drawer-title {

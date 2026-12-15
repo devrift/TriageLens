@@ -16,7 +16,6 @@
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="/src/ui/style.css" />
-  <link rel="stylesheet" href="/src/ui/landing.css" />
   <link rel="stylesheet" href="/src/ui/onboarding.css" />
 
   <!-- Strict Route & Native Environment Isolation Gate -->
@@ -62,11 +61,6 @@
       <div class="volumetric-beam beam-b"></div>
       <div class="volumetric-caustic"></div>
     </div>
-    <div class="landing-progress" id="landing-progress" aria-hidden="true"></div>
-    <div class="landing-aurora" aria-hidden="true"></div>
-    <div class="landing-grid-floor" aria-hidden="true"></div>
-    <canvas class="landing-particles" id="landing-particles" aria-hidden="true"></canvas>
-    <div class="landing-spotlight" aria-hidden="true"></div>
 
     <header class="aerium-nav-bar">
       <div class="aerium-nav-inner">
@@ -76,9 +70,7 @@
         </a>
         <nav class="aerium-nav-links">
           <a href="#stats">Accuracy</a>
-          <a href="#how">How it works</a>
           <a href="#solutions">Modes</a>
-          <a href="#engine">Engine</a>
           <a href="#technology">Stack</a>
         </nav>
         <div class="aerium-nav-actions">
@@ -97,13 +89,7 @@
 
     <!-- Hero Section -->
     <section id="hero" class="aerium-hero-section">
-      <div class="hero-orbs" aria-hidden="true">
-        <span class="hero-orb o1"></span>
-        <span class="hero-orb o2"></span>
-        <span class="hero-orb o3"></span>
-      </div>
       <div class="aerium-hero-header">
-        <div class="hero-eyebrow"><span class="hero-eyebrow-dot"></span>On-device optical vitals · No hardware · No account</div>
         <h1 class="aerium-hero-title">
           Intelligence Beneath<br />
           <span class="serif-accent">The Surface</span>
@@ -244,83 +230,6 @@
       </div>
     </section>
 
-    <!-- Ticker -->
-    <div class="landing-ticker reveal-3d" aria-hidden="true">
-      <div class="ticker-track">
-        <span>Zero hardware</span><span>On-device processing</span><span>POS rPPG</span><span>468-point face mesh</span><span>30 Hz DSP chain</span><span>FAST stroke symmetry</span><span>Offline-first</span><span>Private AI companion</span>
-        <span>Zero hardware</span><span>On-device processing</span><span>POS rPPG</span><span>468-point face mesh</span><span>30 Hz DSP chain</span><span>FAST stroke symmetry</span><span>Offline-first</span><span>Private AI companion</span>
-      </div>
-    </div>
-
-    <!-- How It Works -->
-    <section id="how" class="how-section reveal-3d">
-      <div class="landing-kicker">How it works</div>
-      <h2 class="aerium-section-title">Three steps. <span class="serif-accent">Fifteen seconds.</span></h2>
-      <div class="how-grid">
-        <article class="how-card" data-tilt>
-          <div class="how-step">01 — HOLD</div>
-          <div class="how-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M8 12h2l1.5-3 2 6 1.5-3h2"/></svg>
-          </div>
-          <h3>Hold still and look at the camera</h3>
-          <p>For the face scan, align your face inside the guide. For the finger scan, cover the rear camera lens fully. Good light gives the best signal.</p>
-        </article>
-        <article class="how-card" data-tilt>
-          <div class="how-step">02 — MEASURE</div>
-          <div class="how-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
-          </div>
-          <h3>Your phone does the math</h3>
-          <p>The app measures small color changes in the camera image. A 30 Hz filter chain finds pulse, breathing, HRV, and left-right face symmetry on the device.</p>
-        </article>
-        <article class="how-card" data-tilt>
-          <div class="how-step">03 — UNDERSTAND</div>
-          <div class="how-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
-          </div>
-          <h3>Get calm, grounded guidance</h3>
-          <p>See your values with plain-language advice. A strict safety floor adds clear warnings when values look high. Nothing is sent to an ad network.</p>
-        </article>
-      </div>
-    </section>
-
-    <!-- Engine Bento -->
-    <section id="engine" class="engine-section reveal-3d">
-      <div class="landing-kicker">Optical engine</div>
-      <h2 class="aerium-section-title">Signals, not guesses.<br /><span class="serif-accent">Built from first principles.</span></h2>
-      <div class="engine-bento">
-        <article class="bento-card bento-wide" data-tilt>
-          <div class="bento-tag">Pulse wave · demo</div>
-          <h3 class="bento-title">Live POS pulse extraction</h3>
-          <p class="bento-text">Plane-Orthogonal-to-Skin projection separates blood-volume changes from motion and lighting noise. The trace below is a demo animation, not a real reading.</p>
-          <div class="demo-canvas-wrap">
-            <canvas id="demo-wave-canvas" aria-label="Demo pulse waveform animation"></canvas>
-            <span class="demo-label">Demo signal · not a reading</span>
-          </div>
-        </article>
-        <article class="bento-card" data-tilt>
-          <div class="bento-tag">HRV</div>
-          <h3 class="bento-title">Beat-to-beat RMSSD</h3>
-          <p class="bento-text">Peak timing gives HRV from the same pulse signal. Low signal quality is flagged instead of filled with a guess.</p>
-        </article>
-        <article class="bento-card" data-tilt>
-          <div class="bento-tag">Breathing</div>
-          <h3 class="bento-title">Respiration from pulse</h3>
-          <p class="bento-text">Respiratory-induced variation is pulled from the pulse envelope and rate is clamped to a realistic range.</p>
-        </article>
-        <article class="bento-card" data-tilt>
-          <div class="bento-tag">FAST symmetry</div>
-          <h3 class="bento-title">Left vs right face mesh</h3>
-          <p class="bento-text">Eye and mouth corner distances are compared across the midline. It shows “Not checked” when no face landmarks exist.</p>
-        </article>
-        <article class="bento-card" data-tilt>
-          <div class="bento-tag">Signal quality</div>
-          <h3 class="bento-title">Quality-gated results</h3>
-          <p class="bento-text">Motion, poor light, or fingers moving lower the SQI. Weak scans return an invalid result, not a made-up number.</p>
-        </article>
-      </div>
-    </section>
-
     <!-- Validation Stats Section -->
     <section id="stats" class="aerium-stats-section reveal-3d">
       <div class="aerium-section-header">
@@ -444,39 +353,6 @@
             Hardware-accelerated Capacitor WebView with torch control, OTA updates, and isolated `/app` shell.
           </p>
         </div>
-        <div class="tech-card depth-card-3d">
-          <h4 class="tech-card-title">Private AI Companion</h4>
-          <p class="tech-card-desc">
-            Low-cost server-side model with a 10-minute cache and a number check that rejects made-up values. Offline rules run when the network is not available.
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Privacy band -->
-    <section class="privacy-band reveal-3d">
-      <div class="landing-kicker" style="justify-content:center">Privacy by design</div>
-      <h2>Your face stays on <span class="serif-accent">your phone.</span></h2>
-      <p>Camera frames are read frame by frame in memory and never uploaded. Only a small set of numbers is sent to the optional AI companion. No account, no tracker, no ads.</p>
-      <div class="privacy-pills">
-        <span class="privacy-pill">0 camera frames sent</span>
-        <span class="privacy-pill">On-device WASM</span>
-        <span class="privacy-pill">Works offline</span>
-        <span class="privacy-pill">Open source</span>
-      </div>
-    </section>
-
-    <!-- Final CTA -->
-    <section class="final-cta reveal-3d">
-      <div class="landing-kicker" style="justify-content:center">Start now</div>
-      <h2>Measure in <span class="serif-accent">15 seconds.</span></h2>
-      <p>Open the web scanner in your browser. No install, no account, no extra hardware.</p>
-      <div class="aerium-cta-row" style="justify-content:center">
-        <a href="/app" class="aerium-cta-primary">
-          <span>Launch Web Scanner</span>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
-        </a>
-        <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-cta-secondary">Download Android APK</a>
       </div>
     </section>
 
@@ -501,8 +377,6 @@
           </div>
           <div class="links-group">
             <span class="links-title">Engineering</span>
-            <a href="#how">How it works</a>
-            <a href="#engine">Engine</a>
             <a href="#stats">Accuracy</a>
             <a href="#technology">Architecture</a>
             <a href="https://github.com/devrift/TriageLens" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -518,13 +392,13 @@
        2. ISOLATED NATIVE & `/app` MOBILE SCANNER SHELL (Zero Mock Data)
        ========================================================================= -->
   <div id="app-shell" class="app-viewport">
-    <!-- First-Launch Onboarding: Welcome, Profile & Quick Tutorial -->
+    <!-- First-Launch Onboarding: Welcome, Required Profile & Animated Tutorial -->
     <div id="onboarding-overlay" class="onboarding-overlay" role="dialog" aria-modal="true" aria-labelledby="ob-title-1" hidden>
       <div class="onboarding-shell">
         <div class="onboarding-topline">
           <img src="/icon-1024.png" alt="" class="onboarding-logo" width="38" height="38" />
           <span class="onboarding-brand">TRIAGELENS</span>
-          <span id="onboarding-step-label" class="onboarding-step-label">Step 1 of 3</span>
+          <span id="onboarding-step-label" class="onboarding-step-label">Welcome</span>
         </div>
         <div class="onboarding-progress" aria-hidden="true">
           <div id="onboarding-progress-fill" class="onboarding-progress-fill"></div>
@@ -535,6 +409,15 @@
           <div class="ob-badge">Welcome</div>
           <h2 id="ob-title-1">Your phone is now a <span class="serif-accent">wellness scanner.</span></h2>
           <p class="ob-sub">TriageLens reads small color changes in your camera image and turns them into simple wellness numbers. No extra hardware, no account, no cost.</p>
+          <div class="ob-hero-visual" aria-hidden="true">
+            <span class="ob-hero-ring r1"></span>
+            <span class="ob-hero-ring r2"></span>
+            <span class="ob-hero-ring r3"></span>
+            <svg class="ob-hero-wave" viewBox="0 0 260 60" preserveAspectRatio="none">
+              <path class="ob-hero-wave-glow" d="M0 32 H48 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H130 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H260" />
+              <path class="ob-hero-wave-line" d="M0 32 H48 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H130 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H260" />
+            </svg>
+          </div>
           <ul class="ob-feature-list">
             <li>
               <span class="ob-feature-ico" aria-hidden="true">
@@ -555,29 +438,30 @@
               <span><strong>Clear guidance</strong>Plain-language tips after every scan, with a safety floor for high values.</span>
             </li>
           </ul>
+          <p class="ob-required-note">Setup takes about a minute. Finish all 3 steps to start scanning.</p>
           <div class="ob-actions">
             <button id="ob-start" class="primary-scan-pill" type="button">Get Started</button>
           </div>
         </section>
 
-        <!-- STEP 2: Profile -->
+        <!-- STEP 2: Profile (required) -->
         <section id="onboarding-step-2" class="onboarding-step" hidden>
-          <div class="ob-badge">About you</div>
+          <div class="ob-badge">Step 2 · Required</div>
           <h2 id="ob-title-2">Set up your <span class="serif-accent">profile.</span></h2>
-          <p class="ob-sub">This helps you label your scans and track your own baseline. It stays on this device only and is never sent to the AI or any server.</p>
+          <p class="ob-sub">All fields are required. This helps label your scans and keep your personal baseline. It stays on this device only and is never sent to the AI or any server.</p>
           <label class="ob-field">
-            <span>Name <em>(optional)</em></span>
-            <input id="ob-name" type="text" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Your first name" />
+            <span>Name</span>
+            <input id="ob-name" type="text" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Your first name" required />
           </label>
           <div class="ob-row">
             <label class="ob-field">
-              <span>Age <em>(optional)</em></span>
-              <input id="ob-age" type="number" min="1" max="120" inputmode="numeric" placeholder="e.g. 34" />
+              <span>Age</span>
+              <input id="ob-age" type="number" min="1" max="120" inputmode="numeric" placeholder="e.g. 34" required />
             </label>
             <label class="ob-field">
-              <span>Sex <em>(optional)</em></span>
-              <select id="ob-sex">
-                <option value="">Prefer not to say</option>
+              <span>Sex</span>
+              <select id="ob-sex" required>
+                <option value="" selected>Select one</option>
                 <option value="female">Female</option>
                 <option value="male">Male</option>
                 <option value="other">Other</option>
@@ -592,32 +476,92 @@
           </div>
         </section>
 
-        <!-- STEP 3: Quick Tutorial -->
+        <!-- STEP 3: Animated Tutorial (required, 4 slides) -->
         <section id="onboarding-step-3" class="onboarding-step" hidden>
-          <div class="ob-badge">Quick tutorial</div>
+          <div class="ob-badge">Step 3 · Required tutorial</div>
           <h2 id="ob-title-3">Get a <span class="serif-accent">clean scan.</span></h2>
-          <div class="ob-tips">
-            <div class="ob-tip">
-              <span class="ob-tip-num">1</span>
-              <div><strong>Face scan</strong><p>Hold the phone 30 to 40 cm from your face. Keep your whole face inside the corner marks and look at the camera.</p></div>
-            </div>
-            <div class="ob-tip">
-              <span class="ob-tip-num">2</span>
-              <div><strong>Finger scan</strong><p>Cover the rear camera and flash fully with one fingertip. Do not press hard. Keep the finger still.</p></div>
-            </div>
-            <div class="ob-tip">
-              <span class="ob-tip-num">3</span>
-              <div><strong>Good light, still body</strong><p>Sit in even light. Avoid strong backlight, moving, and talking. A steady 15-second scan gives the best signal.</p></div>
-            </div>
-            <div class="ob-tip">
-              <span class="ob-tip-num">4</span>
-              <div><strong>Read the result</strong><p>If a value is high, the app gives a clear safety tip. A weak scan shows an invalid result instead of a made-up number.</p></div>
-            </div>
+          <p class="ob-sub">Follow these 4 short steps. They make your reading more accurate.</p>
+
+          <div class="ob-tutorial-stage">
+            <article class="ob-slide" data-ob-slide="1">
+              <div class="ob-demo ob-demo-face" aria-hidden="true">
+                <span class="ob-demo-tag">How it looks</span>
+                <div class="ob-demo-phone">
+                  <span class="ob-corner tl"></span><span class="ob-corner tr"></span><span class="ob-corner bl"></span><span class="ob-corner br"></span>
+                  <div class="ob-demo-face">
+                    <span class="ob-face-head"></span>
+                    <span class="ob-face-eye l"></span><span class="ob-face-eye r"></span>
+                    <span class="ob-face-mouth"></span>
+                    <span class="ob-mesh-dot d1"></span><span class="ob-mesh-dot d2"></span><span class="ob-mesh-dot d3"></span><span class="ob-mesh-dot d4"></span><span class="ob-mesh-dot d5"></span><span class="ob-mesh-dot d6"></span>
+                  </div>
+                  <span class="ob-scan-beam"></span>
+                </div>
+                <div class="ob-demo-side">
+                  <span class="ob-demo-chip">Face scan</span>
+                  <span class="ob-demo-meter"><i></i></span>
+                </div>
+              </div>
+              <h3><span class="ob-slide-num">1</span> Face scan</h3>
+              <p>Hold the phone 30 to 40 cm from your face. Keep your whole face inside the corners and look at the camera.</p>
+            </article>
+
+            <article class="ob-slide" data-ob-slide="2" hidden>
+              <div class="ob-demo ob-demo-finger" aria-hidden="true">
+                <span class="ob-demo-tag">How it looks</span>
+                <div class="ob-demo-lens">
+                  <span class="ob-torch-ring r1"></span>
+                  <span class="ob-torch-ring r2"></span>
+                  <span class="ob-finger-tip"></span>
+                  <span class="ob-lens-flash"></span>
+                </div>
+                <svg class="ob-demo-wave" viewBox="0 0 140 36" preserveAspectRatio="none">
+                  <path d="M0 20 H22 l5 -2 l4 4 l6 -14 l7 22 l5 -14 l4 6 H70 l5 -2 l4 4 l6 -14 l7 22 l5 -14 l4 6 H140" />
+                </svg>
+              </div>
+              <h3><span class="ob-slide-num">2</span> Finger scan</h3>
+              <p>Cover the rear camera and flash fully with one fingertip. Do not press hard. Keep the finger still.</p>
+            </article>
+
+            <article class="ob-slide" data-ob-slide="3" hidden>
+              <div class="ob-demo ob-demo-calm" aria-hidden="true">
+                <div class="ob-demo-sun"><span class="ob-sun-core"></span><span class="ob-sun-rays"></span></div>
+                <div class="ob-demo-breath">
+                  <span class="ob-breath-ring r1"></span><span class="ob-breath-ring r2"></span>
+                  <span class="ob-breath-text">Breathe slow</span>
+                </div>
+              </div>
+              <h3><span class="ob-slide-num">3</span> Good light, still body</h3>
+              <p>Sit in even light. Avoid strong backlight, moving, and talking. A steady 15-second scan gives the best signal.</p>
+            </article>
+
+            <article class="ob-slide" data-ob-slide="4" hidden>
+              <div class="ob-demo ob-demo-result" aria-hidden="true">
+                <span class="ob-demo-tag">Example</span>
+                <div class="ob-demo-report">
+                  <div class="ob-report-top">
+                    <span class="ob-report-label">Pulse</span>
+                    <span class="ob-report-check">✓</span>
+                  </div>
+                  <div class="ob-report-line">
+                    <svg class="ob-demo-wave" viewBox="0 0 160 32" preserveAspectRatio="none">
+                      <path d="M0 18 H28 l6 -2 l4 4 l7 -16 l8 26 l5 -16 l5 6 H90 l6 -2 l4 4 l7 -16 l8 26 l5 -16 l5 6 H160" />
+                    </svg>
+                  </div>
+                  <div class="ob-report-bars"><span></span><span></span><span></span><span></span><span></span></div>
+                </div>
+              </div>
+              <h3><span class="ob-slide-num">4</span> Read the result</h3>
+              <p>If a value is high, the app shows a clear safety tip. A weak scan shows an invalid result instead of a made-up number.</p>
+            </article>
+          </div>
+          <div class="ob-tutorial-dots" aria-hidden="true">
+            <span class="ob-dot active"></span><span class="ob-dot"></span><span class="ob-dot"></span><span class="ob-dot"></span>
           </div>
           <div class="ob-disclaimer">Screening and wellness use only. TriageLens is not a medical device and does not diagnose illness. If you feel very unwell, call your local emergency number now.</div>
           <div class="ob-actions">
             <button id="ob-tutorial-back" class="ob-back" type="button">Back</button>
-            <button id="ob-finish" class="primary-scan-pill" type="button">Start Scanning</button>
+            <button id="ob-tut-next" class="primary-scan-pill" type="button">Next</button>
+            <button id="ob-finish" class="primary-scan-pill" type="button" hidden>Start Scanning</button>
           </div>
         </section>
       </div>
@@ -901,6 +845,10 @@
               <span class="diag-k">Age</span>
               <span id="profile-summary-age" class="diag-v">Not set</span>
             </div>
+            <div class="diag-kv-row">
+              <span class="diag-k">Sex</span>
+              <span id="profile-summary-sex" class="diag-v">Not set</span>
+            </div>
             <div class="update-action-row">
               <button id="btn-edit-profile" class="setting-toggle-btn" type="button">Edit Profile</button>
               <button id="btn-replay-tutorial" class="setting-toggle-btn" type="button">Replay Tutorial</button>
@@ -991,6 +939,7 @@
       <div class="drawer-title-group">
         <div class="drawer-title">Clinical Report</div>
         <span id="severity-pill" class="severity-pill NORMAL">Normal</span>
+        <span id="drawer-profile-line" class="drawer-profile-line"></span>
       </div>
       <div class="drawer-actions">
         <button id="btn-share-report" class="btn-icon-pill" type="button" title="Share or Copy Triage Snapshot">
