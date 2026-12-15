@@ -6,7 +6,8 @@
   <title>TriageLens | Intelligence Beneath The Surface</title>
   <meta name="description" content="Offline-first, client-side, zero-hardware mobile vital sign telemetry engine. Optical rPPG, respiratory extraction, and bilateral FAST stroke symmetry." />
   <meta name="theme-color" content="#000000" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23000000'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%23ffffff' stroke-width='2.5' stroke-opacity='0.88'/%3E%3Ccircle cx='32' cy='32' r='10' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-dasharray='4 3' stroke-opacity='0.6'/%3E%3Ccircle cx='32' cy='32' r='3.5' fill='%23ffffff'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/icon-1024.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
 
   <!-- Typography: Inter + Instrument Serif + JetBrains Mono -->
@@ -15,6 +16,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="/src/ui/style.css" />
+  <link rel="stylesheet" href="/src/ui/landing.css" />
 
   <!-- Strict Route & Native Environment Isolation Gate -->
   <script>
@@ -59,6 +61,11 @@
       <div class="volumetric-beam beam-b"></div>
       <div class="volumetric-caustic"></div>
     </div>
+    <div class="landing-progress" id="landing-progress" aria-hidden="true"></div>
+    <div class="landing-aurora" aria-hidden="true"></div>
+    <div class="landing-grid-floor" aria-hidden="true"></div>
+    <canvas class="landing-particles" id="landing-particles" aria-hidden="true"></canvas>
+    <div class="landing-spotlight" aria-hidden="true"></div>
 
     <header class="aerium-nav-bar">
       <div class="aerium-nav-inner">
@@ -68,7 +75,9 @@
         </a>
         <nav class="aerium-nav-links">
           <a href="#stats">Accuracy</a>
+          <a href="#how">How it works</a>
           <a href="#solutions">Modes</a>
+          <a href="#engine">Engine</a>
           <a href="#technology">Stack</a>
         </nav>
         <div class="aerium-nav-actions">
@@ -87,7 +96,13 @@
 
     <!-- Hero Section -->
     <section id="hero" class="aerium-hero-section">
+      <div class="hero-orbs" aria-hidden="true">
+        <span class="hero-orb o1"></span>
+        <span class="hero-orb o2"></span>
+        <span class="hero-orb o3"></span>
+      </div>
       <div class="aerium-hero-header">
+        <div class="hero-eyebrow"><span class="hero-eyebrow-dot"></span>On-device optical vitals · No hardware · No account</div>
         <h1 class="aerium-hero-title">
           Intelligence Beneath<br />
           <span class="serif-accent">The Surface</span>
@@ -228,6 +243,83 @@
       </div>
     </section>
 
+    <!-- Ticker -->
+    <div class="landing-ticker reveal-3d" aria-hidden="true">
+      <div class="ticker-track">
+        <span>Zero hardware</span><span>On-device processing</span><span>POS rPPG</span><span>468-point face mesh</span><span>30 Hz DSP chain</span><span>FAST stroke symmetry</span><span>Offline-first</span><span>Private AI companion</span>
+        <span>Zero hardware</span><span>On-device processing</span><span>POS rPPG</span><span>468-point face mesh</span><span>30 Hz DSP chain</span><span>FAST stroke symmetry</span><span>Offline-first</span><span>Private AI companion</span>
+      </div>
+    </div>
+
+    <!-- How It Works -->
+    <section id="how" class="how-section reveal-3d">
+      <div class="landing-kicker">How it works</div>
+      <h2 class="aerium-section-title">Three steps. <span class="serif-accent">Fifteen seconds.</span></h2>
+      <div class="how-grid">
+        <article class="how-card" data-tilt>
+          <div class="how-step">01 — HOLD</div>
+          <div class="how-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M8 12h2l1.5-3 2 6 1.5-3h2"/></svg>
+          </div>
+          <h3>Hold still and look at the camera</h3>
+          <p>For the face scan, align your face inside the guide. For the finger scan, cover the rear camera lens fully. Good light gives the best signal.</p>
+        </article>
+        <article class="how-card" data-tilt>
+          <div class="how-step">02 — MEASURE</div>
+          <div class="how-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
+          </div>
+          <h3>Your phone does the math</h3>
+          <p>The app measures small color changes in the camera image. A 30 Hz filter chain finds pulse, breathing, HRV, and left-right face symmetry on the device.</p>
+        </article>
+        <article class="how-card" data-tilt>
+          <div class="how-step">03 — UNDERSTAND</div>
+          <div class="how-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
+          </div>
+          <h3>Get calm, grounded guidance</h3>
+          <p>See your values with plain-language advice. A strict safety floor adds clear warnings when values look high. Nothing is sent to an ad network.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Engine Bento -->
+    <section id="engine" class="engine-section reveal-3d">
+      <div class="landing-kicker">Optical engine</div>
+      <h2 class="aerium-section-title">Signals, not guesses.<br /><span class="serif-accent">Built from first principles.</span></h2>
+      <div class="engine-bento">
+        <article class="bento-card bento-wide" data-tilt>
+          <div class="bento-tag">Pulse wave · demo</div>
+          <h3 class="bento-title">Live POS pulse extraction</h3>
+          <p class="bento-text">Plane-Orthogonal-to-Skin projection separates blood-volume changes from motion and lighting noise. The trace below is a demo animation, not a real reading.</p>
+          <div class="demo-canvas-wrap">
+            <canvas id="demo-wave-canvas" aria-label="Demo pulse waveform animation"></canvas>
+            <span class="demo-label">Demo signal · not a reading</span>
+          </div>
+        </article>
+        <article class="bento-card" data-tilt>
+          <div class="bento-tag">HRV</div>
+          <h3 class="bento-title">Beat-to-beat RMSSD</h3>
+          <p class="bento-text">Peak timing gives HRV from the same pulse signal. Low signal quality is flagged instead of filled with a guess.</p>
+        </article>
+        <article class="bento-card" data-tilt>
+          <div class="bento-tag">Breathing</div>
+          <h3 class="bento-title">Respiration from pulse</h3>
+          <p class="bento-text">Respiratory-induced variation is pulled from the pulse envelope and rate is clamped to a realistic range.</p>
+        </article>
+        <article class="bento-card" data-tilt>
+          <div class="bento-tag">FAST symmetry</div>
+          <h3 class="bento-title">Left vs right face mesh</h3>
+          <p class="bento-text">Eye and mouth corner distances are compared across the midline. It shows “Not checked” when no face landmarks exist.</p>
+        </article>
+        <article class="bento-card" data-tilt>
+          <div class="bento-tag">Signal quality</div>
+          <h3 class="bento-title">Quality-gated results</h3>
+          <p class="bento-text">Motion, poor light, or fingers moving lower the SQI. Weak scans return an invalid result, not a made-up number.</p>
+        </article>
+      </div>
+    </section>
+
     <!-- Validation Stats Section -->
     <section id="stats" class="aerium-stats-section reveal-3d">
       <div class="aerium-section-header">
@@ -351,6 +443,39 @@
             Hardware-accelerated Capacitor WebView with torch control, OTA updates, and isolated `/app` shell.
           </p>
         </div>
+        <div class="tech-card depth-card-3d">
+          <h4 class="tech-card-title">Private AI Companion</h4>
+          <p class="tech-card-desc">
+            Low-cost server-side model with a 10-minute cache and a number check that rejects made-up values. Offline rules run when the network is not available.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy band -->
+    <section class="privacy-band reveal-3d">
+      <div class="landing-kicker" style="justify-content:center">Privacy by design</div>
+      <h2>Your face stays on <span class="serif-accent">your phone.</span></h2>
+      <p>Camera frames are read frame by frame in memory and never uploaded. Only a small set of numbers is sent to the optional AI companion. No account, no tracker, no ads.</p>
+      <div class="privacy-pills">
+        <span class="privacy-pill">0 camera frames sent</span>
+        <span class="privacy-pill">On-device WASM</span>
+        <span class="privacy-pill">Works offline</span>
+        <span class="privacy-pill">Open source</span>
+      </div>
+    </section>
+
+    <!-- Final CTA -->
+    <section class="final-cta reveal-3d">
+      <div class="landing-kicker" style="justify-content:center">Start now</div>
+      <h2>Measure in <span class="serif-accent">15 seconds.</span></h2>
+      <p>Open the web scanner in your browser. No install, no account, no extra hardware.</p>
+      <div class="aerium-cta-row" style="justify-content:center">
+        <a href="/app" class="aerium-cta-primary">
+          <span>Launch Web Scanner</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+        </a>
+        <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-cta-secondary">Download Android APK</a>
       </div>
     </section>
 
@@ -375,6 +500,8 @@
           </div>
           <div class="links-group">
             <span class="links-title">Engineering</span>
+            <a href="#how">How it works</a>
+            <a href="#engine">Engine</a>
             <a href="#stats">Accuracy</a>
             <a href="#technology">Architecture</a>
             <a href="https://github.com/devrift/TriageLens" target="_blank" rel="noopener noreferrer">GitHub</a>

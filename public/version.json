@@ -1,14 +1,14 @@
 {
-  "version": "1.2.5",
-  "versionCode": 11,
+  "version": "1.2.6",
+  "versionCode": 12,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.5 Available",
+  "title": "TriageLens v1.2.6 Available",
   "releaseNotes": [
-    "New minimal glass app icon",
-    "Faster, low-cost AI companion with hallucination guard and caching",
-    "Fewer API calls per scan; in-app updates work without a hash"
+    "New premium 3D landing page with motion, particles, and tilt cards",
+    "Cleaner live scan values: noisy frames are hidden instead of shown",
+    "New glass app icon and low-cost AI companion"
   ]
 }

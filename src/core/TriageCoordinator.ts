@@ -574,8 +574,15 @@ export class TriageCoordinator {
       liveBpm = Math.round(peakBpm * 10) / 10;
     }
 
+    // Gate live values on signal quality so noisy frames never show as real vitals.
+    const bufferFull = this.sqiEngine.isBufferFull();
+    const isSignalTooNoisy = bufferFull && sqiEval.sqi < 0.12;
+    if (isSignalTooNoisy) {
+      liveBpm = null;
+    }
+
     const estRr =
-      this.acquiredRawSamples.length >= 90
+      liveBpm !== null && this.acquiredRawSamples.length >= 90
         ? this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz)
         : 0;
     const liveRr = estRr > 0 ? Math.round(estRr * 10) / 10 : null;
@@ -588,16 +595,18 @@ export class TriageCoordinator {
       liveAsym = Math.round(med * 1000) / 1000;
     }
 
-    const { pulseRhythm, stressLevel, hrvRmssdMs } = this.computeRhythmAndStress();
+    const rhythm = liveBpm !== null
+      ? this.computeRhythmAndStress()
+      : { pulseRhythm: null, stressLevel: null, hrvRmssdMs: null };
 
     this.onLiveTelemetry?.({
       heartRateBpm: liveBpm,
       respirationRateRpm: liveRr,
       strokeAsymmetryDelta: liveAsym,
-      sqiScore: this.sqiEngine.isBufferFull() ? Math.round(sqiEval.sqi * 1000) / 1000 : null,
-      pulseRhythm,
-      stressLevel,
-      hrvRmssdMs,
+      sqiScore: bufferFull ? Math.round(sqiEval.sqi * 1000) / 1000 : null,
+      pulseRhythm: rhythm.pulseRhythm,
+      stressLevel: rhythm.stressLevel,
+      hrvRmssdMs: rhythm.hrvRmssdMs,
       luma: rawLuma,
       isQualityAcceptable: true,
     });
