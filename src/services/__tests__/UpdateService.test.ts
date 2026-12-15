@@ -19,8 +19,8 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('correctly reports installed version fallback when native bridge is absent', () => {
     const info = UpdateService.getInstalledVersionInfo();
-    expect(info.versionName).toBe('1.1.2');
-    expect(info.versionCode).toBe(5);
+    expect(info.versionName).toBe('1.2.0');
+    expect(info.versionCode).toBe(6);
   });
 
   it('canRequestPackageInstalls defaults to true on web/browser environments', () => {
@@ -57,11 +57,11 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('checkForUpdates detects newer version from remote manifest', async () => {
     const mockManifest: AppVersionManifest = {
-      version: '1.2.0',
-      versionCode: 4,
-      releaseDate: '2026-12-13',
+      version: '1.3.0',
+      versionCode: 7,
+      releaseDate: '2026-12-15',
       apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
-      title: 'TriageLens v1.2.0 Available',
+      title: 'TriageLens v1.3.0 Available',
       releaseNotes: ['Unknown sources permission update handler', 'Auto low-light boost'],
     };
 
@@ -73,8 +73,8 @@ describe('UpdateService: In-App Update Engine', () => {
 
     const result = await UpdateService.checkForUpdates();
     expect(result.hasUpdate).toBe(true);
-    expect(result.latestVersion).toBe('1.2.0');
-    expect(result.latestVersionCode).toBe(4);
+    expect(result.latestVersion).toBe('1.3.0');
+    expect(result.latestVersionCode).toBe(7);
     expect(result.releaseNotes.length).toBe(2);
   });
 

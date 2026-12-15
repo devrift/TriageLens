@@ -185,8 +185,8 @@ export class FaceMeshEngine {
         this.faceMesh?.setOptions({
           maxNumFaces: 1,
           refineLandmarks: false,
-          minDetectionConfidence: config?.minDetectionConfidence ?? 0.35,
-          minTrackingConfidence: config?.minTrackingConfidence ?? 0.35,
+          minDetectionConfidence: config?.minDetectionConfidence ?? 0.30,
+          minTrackingConfidence: config?.minTrackingConfidence ?? 0.30,
         });
 
         this.faceMesh?.onResults((results: Results) => {
@@ -405,7 +405,7 @@ export class FaceMeshEngine {
     // so bad/blurry/low-light phone cameras still read real centered faces instead of hanging forever,
     // while strictly rejecting blank grey/white walls and covered lenses.
     if (mediaPipeResponded || (this.hasSucceededOnce && this.isFaceMeshBusy)) {
-      if (this.consecutiveNoLandmarks >= 8) {
+      if (this.consecutiveNoLandmarks >= 6) {
         const optical = this.extractOpticalCenterForeheadRgb(videoEl, videoWidth, videoHeight);
         if (optical.isTrackingValid) {
           return optical;

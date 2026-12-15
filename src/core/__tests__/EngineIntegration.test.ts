@@ -3,7 +3,7 @@ import { FingerEngine } from '../FingerEngine';
 import { FaceMeshEngine } from '../FaceMeshEngine';
 import { TriageCoordinator } from '../TriageCoordinator';
 import { CameraStreamManager } from '../CameraStreamManager';
-import { PeakDetector } from '../DSPFilters';
+import { PeakDetector, PulseMorphologyAnalyzer } from '../DSPFilters';
 import { CameraStreamError } from '../../types/triage';
 
 describe('Engine Integration & Subsystem Tests', () => {
@@ -373,6 +373,59 @@ describe('Engine Integration & Subsystem Tests', () => {
       expect(res.rgb[0]).toBeGreaterThan(200);
       expect(res.rgb[1]).toBeLessThan(95);
     });
+
+    it('accepts deep-red hemoglobin finger frames (R=155, G=42, B=18) without triggering LOW_LIGHT in TriageCoordinator', async () => {
+      const engine = new FingerEngine();
+      const pixelData = new Uint8ClampedArray(32 * 32 * 4);
+      for (let i = 0; i < 32 * 32; i++) {
+        const off = i * 4;
+        pixelData[off] = 155;
+        pixelData[off + 1] = 42;
+        pixelData[off + 2] = 18;
+        pixelData[off + 3] = 255;
+      }
+
+      (engine as any).offscreenCanvas = { width: 32, height: 32 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: pixelData }),
+      };
+
+      const mockVideo = { videoWidth: 320, videoHeight: 240 } as HTMLVideoElement;
+      const sample = engine.sampleFingerFrame(mockVideo);
+      // BT.601 luma is ~73 (< 80), but red-weighted capillary luma must pass (>= 80)
+      expect(sample.isFingerPlaced).toBe(true);
+      expect(sample.luma).toBeGreaterThanOrEqual(80);
+
+      const coordinator = new TriageCoordinator({
+        scanDurationMs: 15000,
+        calibrationDurationMs: 100,
+        sampleRateHz: 30,
+        minLumaThreshold: 80,
+      });
+
+      const diagnostics: Array<{ isAcceptable: boolean; reason?: string; luma: number }> = [];
+      coordinator.onQualityDiagnostic = (d) => diagnostics.push(d);
+      (coordinator as any).transitionTo('ACQUIRING');
+      (coordinator as any).attachedVideoEl = mockVideo;
+      (coordinator as any).isRunning = true;
+      (coordinator as any).mode = 'finger';
+      (coordinator as any).fingerEngine = engine;
+
+      const originalPerf = globalThis.performance;
+      let mockTime = 1000;
+      (globalThis as any).performance = { now: () => mockTime };
+
+      await (coordinator as any).processLoop();
+      mockTime = 2700;
+      await (coordinator as any).processLoop();
+
+      expect(coordinator.getState()).toBe('ACQUIRING');
+      expect(diagnostics.some((d) => d.reason === 'LOW_LIGHT')).toBe(false);
+
+      coordinator.destroy();
+      (globalThis as any).performance = originalPerf;
+    });
   });
 
   describe('HRV & Rhythm Real Calculation', () => {
@@ -390,6 +443,32 @@ describe('Engine Integration & Subsystem Tests', () => {
       expect(Math.abs(stats.meanIbiMs - 800)).toBeLessThan(15);
       expect(stats.coefficientOfVariation).toBeLessThan(0.05);
       expect(Number.isFinite(stats.rmssdMs)).toBe(true);
+    });
+
+    it('computes finite crestTimeMs, vascularTone, and coherenceScore from synthetic 75 BPM PPG morphology', () => {
+      const fs = 30;
+      const freqHz = 75 / 60; // 1.25 Hz (800 ms period)
+      const detector = new PeakDetector();
+      const samples: number[] = [];
+      for (let i = 0; i < 300; i++) {
+        const t = i / fs;
+        const tsMs = t * 1000;
+        // Realistic arterial PPG morphology: rapid systolic upstroke + dicrotic diastolic decay
+        const val = Math.sin(2 * Math.PI * freqHz * t) + 0.45 * Math.sin(4 * Math.PI * freqHz * t);
+        samples.push(val);
+        detector.process(tsMs, val);
+      }
+      const stats = detector.getIbiStats();
+      const morph = PulseMorphologyAnalyzer.analyze(samples, stats, fs);
+
+      expect(morph.crestTimeMs).toBeDefined();
+      expect(Number.isFinite(morph.crestTimeMs)).toBe(true);
+      expect(morph.crestTimeMs!).toBeGreaterThan(80);
+      expect(morph.crestTimeMs!).toBeLessThan(320);
+      expect(['Supple', 'Normal', 'Stiff']).toContain(morph.vascularTone);
+      expect(morph.coherenceScore).toBeDefined();
+      expect(morph.coherenceScore!).toBeGreaterThanOrEqual(0);
+      expect(morph.coherenceScore!).toBeLessThanOrEqual(100);
     });
 
     it('reports configured idle diagnostics accurately before stream acquisition', () => {

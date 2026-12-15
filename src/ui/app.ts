@@ -14,6 +14,7 @@ import {
   QualityDiagnostic,
   ScanMode,
   TriageState,
+  VitalsBaselineDelta,
   VitalsTelemetry,
 } from '../types/triage';
 import { TriageCoordinator } from '../core/TriageCoordinator';
@@ -101,6 +102,11 @@ class TriageAppUI {
   private diagPermissionEl!: HTMLElement;
   private btnToggleAutoLight!: HTMLButtonElement;
   private btnToggleVoice!: HTMLButtonElement;
+  private btnTogglePacer!: HTMLButtonElement;
+  private isPacerEnabled: boolean = false;
+  private breathPacerOverlay!: HTMLElement;
+  private breathPacerLabel!: HTMLElement;
+  private pacerIntervalId: ReturnType<typeof setInterval> | null = null;
 
   // In-App Update DOM
   private updateCurrentVersionEl!: HTMLElement;
@@ -128,7 +134,15 @@ class TriageAppUI {
   private companionSummaryEl!: HTMLElement;
   private companionAdviceList!: HTMLElement;
   private btnSpeakGuidance!: HTMLButtonElement;
+  private btnShareReport!: HTMLButtonElement;
   private closeDrawerBtn!: HTMLButtonElement;
+  private drawerVascularVal!: HTMLElement;
+  private drawerCoherenceVal!: HTMLElement;
+  private drawerBaselineVal!: HTMLElement;
+  private contextChips!: NodeListOf<HTMLButtonElement>;
+  private selectedPatientContext: string = 'resting';
+  private latestCompletedTelemetry: VitalsTelemetry | null = null;
+  private latestBaselineDelta: VitalsBaselineDelta | undefined = undefined;
   private latestGuidanceSpeechText: string = '';
 
   // Waveform rolling buffer (only populated with real filtered samples)
@@ -290,6 +304,9 @@ class TriageAppUI {
     this.diagPermissionEl = document.getElementById('diag-permission') as HTMLElement;
     this.btnToggleAutoLight = document.getElementById('btn-toggle-autolight') as HTMLButtonElement;
     this.btnToggleVoice = document.getElementById('btn-toggle-voice') as HTMLButtonElement;
+    this.btnTogglePacer = document.getElementById('btn-toggle-pacer') as HTMLButtonElement;
+    this.breathPacerOverlay = document.getElementById('breath-pacer-overlay') as HTMLElement;
+    this.breathPacerLabel = document.getElementById('breath-pacer-label') as HTMLElement;
 
     this.btnToggleAutoLight?.addEventListener('click', () => {
       this.isAutoLightEnabled = !this.isAutoLightEnabled;
@@ -308,6 +325,17 @@ class TriageAppUI {
       this.btnToggleVoice.textContent = this.isVoiceEnabled ? 'On' : 'Muted';
       if (!this.isVoiceEnabled) {
         stopSpeaking();
+      }
+    });
+
+    this.btnTogglePacer?.addEventListener('click', () => {
+      this.isPacerEnabled = !this.isPacerEnabled;
+      this.btnTogglePacer.classList.toggle('active', this.isPacerEnabled);
+      this.btnTogglePacer.textContent = this.isPacerEnabled ? 'On' : 'Off';
+      if (!this.isPacerEnabled) {
+        this.stopBreathPacer();
+      } else if (this.coordinator.isScanRunning()) {
+        this.startBreathPacer();
       }
     });
 
@@ -340,7 +368,25 @@ class TriageAppUI {
     this.companionSummaryEl = document.getElementById('companion-summary') as HTMLElement;
     this.companionAdviceList = document.getElementById('companion-advice-list') as HTMLElement;
     this.btnSpeakGuidance = document.getElementById('btn-speak-guidance') as HTMLButtonElement;
+    this.btnShareReport = document.getElementById('btn-share-report') as HTMLButtonElement;
     this.closeDrawerBtn = document.getElementById('close-drawer') as HTMLButtonElement;
+    this.drawerVascularVal = document.getElementById('drawer-vascular-val') as HTMLElement;
+    this.drawerCoherenceVal = document.getElementById('drawer-coherence-val') as HTMLElement;
+    this.drawerBaselineVal = document.getElementById('drawer-baseline-val') as HTMLElement;
+    this.contextChips = document.querySelectorAll('#drawer-context-chips .ctx-chip');
+
+    this.contextChips.forEach((chip) => {
+      chip.addEventListener('click', async () => {
+        const ctx = chip.getAttribute('data-ctx') || 'resting';
+        this.selectedPatientContext = ctx;
+        this.contextChips.forEach((c) => c.classList.toggle('active', c === chip));
+        if (this.latestCompletedTelemetry) {
+          await this.renderClinicalGuidance(this.latestCompletedTelemetry, this.latestBaselineDelta, false);
+        }
+      });
+    });
+
+    this.btnShareReport?.addEventListener('click', () => this.shareClinicalReport());
 
     this.closeDrawerBtn.addEventListener('click', () => {
       this.companionDrawer.style.display = 'none';
@@ -459,6 +505,9 @@ class TriageAppUI {
     this.btnPrimaryScan.classList.add('scanning');
     this.cameraPillFrame.classList.add('scanning');
     this.cameraPillFrame.classList.remove('low-light-fill');
+    if (this.isPacerEnabled) {
+      this.startBreathPacer();
+    }
     this.scanStartPerfTime = performance.now();
 
     try {
@@ -515,6 +564,7 @@ class TriageAppUI {
     this.btnPrimaryScan.classList.remove('scanning');
     this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
     document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+    this.stopBreathPacer();
   }
 
   private setCalibratingDisplay(): void {
@@ -602,6 +652,7 @@ class TriageAppUI {
         this.btnPrimaryScan.classList.remove('scanning');
         this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
         document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+        this.stopBreathPacer();
         this.pulseIconEl?.classList.remove('heart-pulse');
         this.hasActiveSignalSamples = false;
         break;
@@ -613,6 +664,7 @@ class TriageAppUI {
         this.btnPrimaryScan.classList.remove('scanning');
         this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
         document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+        this.stopBreathPacer();
         this.resetMetricsOnlyToNA();
         this.hasActiveSignalSamples = false;
         this.waveformPoints.length = 0;
@@ -814,15 +866,46 @@ class TriageAppUI {
     this.refreshDiagnostics();
 
     const baseline = previous ? compareWithBaseline(telemetry, previous) : undefined;
+    this.latestCompletedTelemetry = telemetry;
+    this.latestBaselineDelta = baseline;
+
+    if (this.drawerVascularVal) {
+      this.drawerVascularVal.textContent =
+        telemetry.vascularTone && telemetry.vascularTone !== 'N/A' && telemetry.crestTimeMs !== undefined
+          ? `${telemetry.vascularTone} (${telemetry.crestTimeMs}ms)`
+          : 'N/A';
+    }
+    if (this.drawerCoherenceVal) {
+      this.drawerCoherenceVal.textContent =
+        telemetry.coherenceScore !== undefined ? `${telemetry.coherenceScore}%` : 'N/A';
+    }
+    if (this.drawerBaselineVal) {
+      if (baseline && baseline.timeSinceBaselineMs > 0) {
+        const sign = baseline.deltaHeartRateBpm > 0 ? '+' : '';
+        this.drawerBaselineVal.textContent = `${sign}${Math.round(baseline.deltaHeartRateBpm)} BPM`;
+      } else {
+        this.drawerBaselineVal.textContent = 'Baseline Set';
+      }
+    }
+
+    await this.renderClinicalGuidance(telemetry, baseline, this.isVoiceEnabled);
+  }
+
+  private async renderClinicalGuidance(
+    telemetry: VitalsTelemetry,
+    baseline: VitalsBaselineDelta | undefined,
+    speakNow: boolean
+  ): Promise<void> {
     const guidance = await getTriageGuidance({
       telemetry,
       mode: this.currentMode,
       baselineDelta: baseline,
+      patientContext: this.selectedPatientContext,
     });
 
     this.severityPill.textContent = guidance.severityLevel;
     this.severityPill.className = `severity-pill ${guidance.severityLevel}`;
-    this.companionSummaryEl.textContent = guidance.summaryText;
+    this.companionSummaryEl.textContent = `${guidance.summaryText} ${guidance.guidanceText}`;
 
     this.companionAdviceList.innerHTML = '';
     guidance.actionableAdvice.forEach((adv) => {
@@ -835,8 +918,69 @@ class TriageAppUI {
     this.btnOpenInsights.style.display = 'inline-flex';
     this.companionDrawer.style.display = 'block';
 
-    if (this.isVoiceEnabled) {
+    if (speakNow) {
       speakGuidance(this.latestGuidanceSpeechText);
+    }
+  }
+
+  private async shareClinicalReport(): Promise<void> {
+    if (!this.latestCompletedTelemetry) return;
+    const t = this.latestCompletedTelemetry;
+    const lines = [
+      'TriageLens Optical Vital Snapshot',
+      `Date: ${new Date().toLocaleString()}`,
+      `Mode: ${this.currentMode === 'face' ? 'Face rPPG' : 'Finger Capillary'}`,
+      `Heart Rate: ${t.heartRateBpm} BPM (${t.pulseRhythm ?? 'N/A'})`,
+      `Breathing: ${t.respirationRateRpm} RPM`,
+      `HRV RMSSD: ${t.hrvRmssdMs ?? 'N/A'} ms · Coherence: ${t.coherenceScore ?? 'N/A'}%`,
+      `Vascular Tone: ${t.vascularTone ?? 'N/A'} (${t.crestTimeMs ?? '--'} ms)`,
+      `Stroke Symmetry Δ: ${t.strokeAsymmetryDelta}`,
+      `Signal Quality: ${Math.round(t.sqiScore * 100)}%`,
+      `Context: ${this.selectedPatientContext}`,
+    ];
+    const text = lines.join('\n');
+
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: 'TriageLens Vital Report', text });
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        if (this.btnShareReport) {
+          this.btnShareReport.textContent = 'Copied!';
+          setTimeout(() => {
+            if (this.btnShareReport) this.btnShareReport.textContent = 'Share';
+          }, 1800);
+        }
+      }
+    } catch {
+      // User dismissed share sheet cleanly
+    }
+  }
+
+  private startBreathPacer(): void {
+    this.stopBreathPacer();
+    if (!this.breathPacerOverlay || !this.breathPacerLabel) return;
+    this.breathPacerOverlay.style.display = 'block';
+    const startMs = performance.now();
+    const updateLabel = () => {
+      const cyclePos = ((performance.now() - startMs) % 10000) / 1000;
+      if (cyclePos < 4.0) {
+        this.breathPacerLabel.textContent = `Inhale · ${Math.ceil(4.0 - cyclePos)}s`;
+      } else {
+        this.breathPacerLabel.textContent = `Exhale · ${Math.ceil(10.0 - cyclePos)}s`;
+      }
+    };
+    updateLabel();
+    this.pacerIntervalId = setInterval(updateLabel, 250);
+  }
+
+  private stopBreathPacer(): void {
+    if (this.pacerIntervalId !== null) {
+      clearInterval(this.pacerIntervalId);
+      this.pacerIntervalId = null;
+    }
+    if (this.breathPacerOverlay) {
+      this.breathPacerOverlay.style.display = 'none';
     }
   }
 
@@ -869,6 +1013,24 @@ class TriageAppUI {
       return;
     }
 
+    const validHrs = sessions.filter((s) => s.telemetry.heartRateBpm > 0).map((s) => s.telemetry.heartRateBpm);
+    if (validHrs.length > 0) {
+      const avgHr = Math.round(validHrs.reduce((a, b) => a + b, 0) / validHrs.length);
+      const avgRr = Math.round(
+        sessions.reduce((a, s) => a + (s.telemetry.respirationRateRpm || 0), 0) / sessions.length
+      );
+      const banner = document.createElement('div');
+      banner.className = 'liquid-glass-card baseline-summary-banner';
+      banner.innerHTML = `
+        <div class="history-item-top">
+          <span class="history-item-title">Your Resting Baseline (${sessions.length} scans)</span>
+          <span class="history-item-sqi">${avgHr} BPM</span>
+        </div>
+        <div class="history-item-meta">Average Breathing: ${avgRr} RPM · Longitudinal on-device tracking active</div>
+      `;
+      this.historyListEl.appendChild(banner);
+    }
+
     sessions.forEach((s) => {
       const card = document.createElement('div');
       card.className = 'liquid-glass-card history-item';
@@ -878,8 +1040,10 @@ class TriageAppUI {
       const hrStr = s.telemetry.heartRateBpm > 0 ? `${Math.round(s.telemetry.heartRateBpm)} BPM` : 'N/A';
       const rrStr = s.telemetry.respirationRateRpm > 0 ? `${Math.round(s.telemetry.respirationRateRpm)} RPM` : 'N/A';
       const sqiStr = `${Math.round(s.telemetry.sqiScore * 100)}% SQI`;
-      const rhythmStr = s.telemetry.pulseRhythm ?? 'N/A';
-      const stressStr = s.telemetry.stressLevel ?? 'N/A';
+      const toneStr = s.telemetry.vascularTone && s.telemetry.vascularTone !== 'N/A'
+        ? ` · Vascular: ${s.telemetry.vascularTone}`
+        : '';
+      const cohStr = s.telemetry.coherenceScore !== undefined ? ` · Coherence: ${s.telemetry.coherenceScore}%` : '';
 
       card.innerHTML = `
         <div class="history-item-top">
@@ -887,7 +1051,7 @@ class TriageAppUI {
           <span class="history-item-sqi">${sqiStr}</span>
         </div>
         <div class="history-item-meta">
-          ${dateStr} at ${timeStr} · Breathing: ${rrStr} · Rhythm: ${rhythmStr} · Stress: ${stressStr}
+          ${dateStr} at ${timeStr} · Breathing: ${rrStr}${toneStr}${cohStr}
         </div>
       `;
       this.historyListEl.appendChild(card);

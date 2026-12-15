@@ -85,7 +85,7 @@ jobs:
         with:
           tag_name: latest-apk
           name: "TriageLens Android APK (Latest)"
-          body: "Latest compiled Android APK synced with main branch (v1.1.2 / Build 5)."
+          body: "Latest compiled Android APK synced with main branch (v1.2.0 / Build 6)."
           draft: false
           prerelease: false
           files: |
@@ -99,7 +99,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         with:
           tag_name: v1.0.0-apk
-          name: "TriageLens Mobile Android APK v1.1.2"
+          name: "TriageLens Mobile Android APK v1.2.0"
           body: "Official Android APK build for TriageLens (offline-first vital sign telemetry engine)."
           draft: false
           prerelease: false

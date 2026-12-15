@@ -27,6 +27,8 @@ export type PulseRhythmStatus = 'Regular' | 'Irregular' | 'N/A';
 
 export type StressLevel = 'Low' | 'Moderate' | 'Elevated' | 'N/A';
 
+export type VascularToneStatus = 'Supple' | 'Normal' | 'Stiff' | 'N/A';
+
 /**
  * Verified vital sign telemetry payload emitted upon acquisition and analysis.
  */
@@ -42,6 +44,9 @@ export interface VitalsTelemetry {
   pulseRhythm?: PulseRhythmStatus;
   stressLevel?: StressLevel;
   hrvRmssdMs?: number;
+  crestTimeMs?: number;
+  vascularTone?: VascularToneStatus;
+  coherenceScore?: number;
   hasFacialLandmarks?: boolean;
 }
 

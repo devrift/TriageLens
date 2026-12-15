@@ -59,8 +59,16 @@ function getApiKeys(): { geminiKey?: string; openRouterKey?: string } {
  * Determine triage severity and generate calm, structured offline clinical guidance.
  */
 export function generateOfflineGuidance(input: TriageCompanionInput): TriageCompanionOutput {
-  const { telemetry, mode, baselineDelta } = input;
-  const { heartRateBpm, respirationRateRpm, strokeAsymmetryDelta, sqiScore } = telemetry;
+  const { telemetry, mode, baselineDelta, patientContext } = input;
+  const {
+    heartRateBpm,
+    respirationRateRpm,
+    strokeAsymmetryDelta,
+    sqiScore,
+    vascularTone,
+    crestTimeMs,
+    coherenceScore,
+  } = telemetry;
 
   const actionableAdvice: string[] = [];
   let severityLevel: TriageCompanionOutput['severityLevel'] = 'NORMAL';
@@ -87,18 +95,22 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   const hasSevereAsymmetry = strokeAsymmetryDelta >= 0.12 && mode === 'face';
   const hasModerateAsymmetry = strokeAsymmetryDelta >= 0.08 && strokeAsymmetryDelta < 0.12 && mode === 'face';
 
-  // 3. Heart Rate Triage
-  const isHighHr = heartRateBpm > 100;
-  const isCriticalHr = heartRateBpm > 140 || heartRateBpm < 40;
+  const ctx = (patientContext || '').toLowerCase();
+  const isPostExercise = ctx.includes('workout') || ctx.includes('exercise');
+  const isSymptomatic = ctx.includes('dizzy') || ctx.includes('chest') || ctx.includes('short');
+
+  // 3. Heart Rate Triage (context-aware: post-workout <= 145 is expected physiological recovery)
+  const isHighHr = isPostExercise ? heartRateBpm > 145 : heartRateBpm > 100;
+  const isCriticalHr = (isPostExercise ? heartRateBpm > 175 : heartRateBpm > 140) || heartRateBpm < 40;
   const isLowHr = heartRateBpm > 0 && heartRateBpm < 50;
 
   // 4. Respiration Rate Triage
-  const isHighRr = respirationRateRpm > 24;
+  const isHighRr = isPostExercise ? respirationRateRpm > 30 : respirationRateRpm > 24;
   const isLowRr = respirationRateRpm > 0 && respirationRateRpm < 10;
 
-  if (hasSevereAsymmetry || isCriticalHr) {
+  if (hasSevereAsymmetry || isCriticalHr || (isSymptomatic && (heartRateBpm > 110 || heartRateBpm < 48))) {
     severityLevel = 'CRITICAL';
-  } else if (hasModerateAsymmetry || isHighHr || isLowHr || isHighRr || isLowRr) {
+  } else if (hasModerateAsymmetry || isHighHr || isLowHr || isHighRr || isLowRr || isSymptomatic) {
     severityLevel = 'ELEVATED';
   }
 
@@ -116,6 +128,9 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   if (isCriticalHr) {
     observations.push(`Heart rate is recorded at ${heartRateBpm} BPM, which is significantly outside typical resting ranges.`);
     actionableAdvice.push('Sit down calmly, rest for 5 minutes, and seek clinical advice if experiencing chest tightness or dizziness.');
+  } else if (isPostExercise && heartRateBpm > 100) {
+    observations.push(`Heart rate is ${heartRateBpm} BPM, consistent with normal post-workout cardiovascular recovery.`);
+    actionableAdvice.push('Cool down gradually, hydrate with water, and re-scan after 10 minutes of seated rest.');
   } else if (isHighHr) {
     observations.push(`Heart rate is elevated at ${heartRateBpm} BPM (tachycardia pattern).`);
     actionableAdvice.push('Remain seated, breathe slowly, and hydrate if you have recently been active or stressed.');
@@ -123,6 +138,10 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
     observations.push(`Heart rate is resting at ${heartRateBpm} BPM (bradycardia pattern).`);
   } else {
     observations.push(`Heart rate is within normal resting range at ${heartRateBpm} BPM.`);
+  }
+
+  if (isSymptomatic) {
+    actionableAdvice.unshift('Because you noted symptoms (dizziness or shortness of breath), remain seated and consult a clinician if symptoms persist.');
   }
 
   if (isHighRr) {
@@ -134,15 +153,25 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
     observations.push(`Respiration is regular at ${respirationRateRpm} breaths per minute.`);
   }
 
+  if (vascularTone && vascularTone !== 'N/A' && crestTimeMs !== undefined) {
+    observations.push(`Pulse wave morphology shows ${vascularTone.toLowerCase()} vascular tone (${crestTimeMs} ms systolic crest time).`);
+  }
+
+  if (coherenceScore !== undefined) {
+    observations.push(`Cardiorespiratory coherence measured ${coherenceScore}%.`);
+  }
+
   if (baselineDelta && baselineDelta.timeSinceBaselineMs > 0) {
     if (baselineDelta.hasElevatedHeartRate) {
       observations.push(`Heart rate has elevated by +${baselineDelta.deltaHeartRateBpm} BPM compared to your earlier baseline.`);
+    } else if (baselineDelta.deltaHeartRateBpm <= -4) {
+      observations.push(`Heart rate is ${Math.abs(baselineDelta.deltaHeartRateBpm)} BPM calmer than your previous baseline.`);
     }
   }
 
   if (actionableAdvice.length === 0) {
     actionableAdvice.push('Vitals are consistent with normal resting physiological baselines.');
-    actionableAdvice.push('Save this scan to monitor trends over time.');
+    actionableAdvice.push('Save or share this snapshot to track longitudinal trends.');
   }
 
   const summaryText = `Telemetry complete: ${heartRateBpm} BPM, ${respirationRateRpm} RPM, Asymmetry Δ ${strokeAsymmetryDelta}.`;
@@ -203,7 +232,11 @@ Analyze these non-invasive vital signs collected client-side via optical telemet
 - Heart Rate: ${input.telemetry.heartRateBpm} BPM
 - Respiration Rate: ${input.telemetry.respirationRateRpm} RPM
 - Facial Asymmetry Delta: ${input.telemetry.strokeAsymmetryDelta} (normal < 0.05, alert >= 0.12)
+- HRV RMSSD: ${input.telemetry.hrvRmssdMs ?? 'N/A'} ms
+- Vascular Tone / Crest Time: ${input.telemetry.vascularTone ?? 'N/A'} (${input.telemetry.crestTimeMs ?? 'N/A'} ms)
+- Cardiorespiratory Coherence: ${input.telemetry.coherenceScore ?? 'N/A'}%
 - Signal Quality Index: ${input.telemetry.sqiScore}
+${input.patientContext ? `- Patient Self-Reported Context: ${input.patientContext}` : ''}
 ${input.baselineDelta ? `- Baseline HR delta: ${input.baselineDelta.deltaHeartRateBpm} BPM` : ''}
 
 Respond STRICTLY in valid JSON matching this schema:
@@ -262,6 +295,7 @@ async function queryOpenRouterCompanion(input: TriageCompanionInput, apiKey: str
   const userContent = JSON.stringify({
     mode: input.mode,
     telemetry: input.telemetry,
+    patientContext: input.patientContext,
     baselineDelta: input.baselineDelta,
   });
 

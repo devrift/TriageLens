@@ -148,25 +148,25 @@ export class FingerEngine {
       globalR > 215 && globalG > 160 && !useUnsaturated;
 
     // Adaptive normalization for dim-torch OR high-LED bright-crimson skin readings:
-    // 1. Weak/no torch but strong R/G dominance (> 1.75)
+    // 1. Weak/no torch but strong R/G dominance (> 1.45)
     const rgRatio = meanR / (meanG + 1e-6);
-    if (meanR >= 55 && meanR <= FingerEngine.MIN_RED_INTENSITY && rgRatio > 1.75 && luma >= 18) {
-      const gain = Math.min(2.6, 155 / meanR);
+    if (meanR >= 38 && meanR <= FingerEngine.MIN_RED_INTENSITY && rgRatio > 1.45 && meanR > meanB * 1.4 && luma >= 12) {
+      const gain = Math.min(3.5, 165 / meanR);
       meanR = Math.min(250, meanR * gain);
       meanG = Math.min(98, meanG * gain);
       meanB = Math.min(250, meanB * gain);
       luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
     }
 
-    // 2. High-LED crimson finger where R is bright (180..250) and G rose to 100..155 due to phone flash,
-    //    while still clearly separated from white paper (R - G >= 45 && R / G >= 1.45)
+    // 2. High-LED crimson finger where R is bright (165..252) and G rose to 100..175 due to phone flash,
+    //    while still clearly separated from white paper (R - G >= 38 && R / G >= 1.38)
     const isFlashCrimsonFinger =
       meanR > 165 &&
       meanG >= FingerEngine.MAX_GREEN_INTENSITY &&
-      meanG < 165 &&
-      (meanR - meanG) >= 45 &&
-      rgRatio >= 1.42 &&
-      (meanR - meanB) >= 35;
+      meanG < 175 &&
+      (meanR - meanG) >= 38 &&
+      rgRatio >= 1.38 &&
+      (meanR - meanB) >= 30;
 
     const isPlacementValid =
       FingerEngine.validateContact(meanR, meanG, meanB, luma) || isFlashCrimsonFinger;
@@ -176,10 +176,14 @@ export class FingerEngine {
       ? (meanR - meanG) / (meanR + meanG + 1e-4)
       : -meanG / (meanR + 1e-4);
 
+    // Capillary perfusion luminance uses red-channel weighting when valid finger contact is present
+    // because hemoglobin absorbs green (making BT.601 luma artificially < 80 on healthy red fingers).
+    const capillaryLuma = isPlacementValid ? Math.max(luma, meanR * 0.72) : luma;
+
     this.cachedResult.rgb[0] = meanR;
     this.cachedResult.rgb[1] = meanG;
     this.cachedResult.rgb[2] = meanB;
-    this.cachedResult.luma = Math.min(245, Math.max(luma, isFlashCrimsonFinger ? 110 : luma));
+    this.cachedResult.luma = Math.min(245, capillaryLuma);
     this.cachedResult.isFingerPlaced = isPlacementValid;
     this.cachedResult.isPlacementValid = isPlacementValid;
     this.cachedResult.isOverexposedWhiteout = isOverexposedWhiteout;

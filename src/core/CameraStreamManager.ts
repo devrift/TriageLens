@@ -158,7 +158,7 @@ export class CameraStreamManager {
 
       if (attemptTorch) {
         await this.applyTorchSafely(videoTrack);
-        await this.applyFingerExposureControl(videoTrack, 0.2);
+        await this.applyFingerExposureControl(videoTrack, 0.38);
       }
 
       this.currentStream = stream;
@@ -308,7 +308,27 @@ export class CameraStreamManager {
     if (!this.currentStream) return false;
     const track = this.currentStream.getVideoTracks()[0];
     if (!track) return false;
-    return this.applyFingerExposureControl(track, 0.0);
+    return this.applyFingerExposureControl(track, 0.22);
+  }
+
+  public async restoreNeutralExposure(): Promise<boolean> {
+    if (!this.currentStream) return false;
+    const track = this.currentStream.getVideoTracks()[0];
+    if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
+      return false;
+    }
+    try {
+      const caps = track.getCapabilities() as any;
+      if (caps && caps.exposureCompensation) {
+        await track.applyConstraints({
+          advanced: [{ exposureCompensation: 0 } as any],
+        });
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
 
   /**

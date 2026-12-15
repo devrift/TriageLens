@@ -147,6 +147,17 @@ describe('Triage Services Test Suite', () => {
       expect(output.guidanceText).toContain('tachycardia');
     });
 
+    it('treats 115 BPM calmly with post_workout context as normal exercise recovery', () => {
+      const output = generateOfflineGuidance({
+        mode: 'finger',
+        patientContext: 'post_workout',
+        telemetry: { ...sampleTelemetry, heartRateBpm: 115.0 },
+      });
+
+      expect(output.severityLevel).toBe('NORMAL');
+      expect(output.guidanceText).toContain('post-workout cardiovascular recovery');
+    });
+
     it('generates INVALID alert on poor optical SQI (< 0.50)', () => {
       const output = generateOfflineGuidance({
         mode: 'face',

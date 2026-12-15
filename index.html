@@ -381,6 +381,10 @@
             <video id="camera-preview" autoplay playsinline muted></video>
 
             <div class="pill-glass-overlay">
+              <div id="breath-pacer-overlay" class="breath-pacer-ring" style="display: none;">
+                <span id="breath-pacer-label">Inhale 4s</span>
+              </div>
+
               <div id="face-target-box" class="face-reticle">
                 <span class="reticle-corner tl"></span>
                 <span class="reticle-corner tr"></span>
@@ -596,6 +600,14 @@
             <button id="btn-toggle-voice" class="setting-toggle-btn active" type="button">On</button>
           </div>
 
+          <div class="liquid-glass-card diag-control-row">
+            <div class="setting-info">
+              <span class="setting-name">Breath Coherence Coach</span>
+              <span class="setting-sub">6 breaths/min inhale-exhale pacer during scans</span>
+            </div>
+            <button id="btn-toggle-pacer" class="setting-toggle-btn" type="button">Off</button>
+          </div>
+
           <!-- In-App Updates Card -->
           <div class="liquid-glass-card diag-card update-diag-card">
             <div class="diag-row-title">App Updates</div>
@@ -676,10 +688,20 @@
   <aside id="companion-drawer" class="glass-sheet-drawer" style="display: none;">
     <div class="drawer-drag-handle"></div>
     <div class="drawer-header">
-      <div class="drawer-title">Clinical Interpretation</div>
+      <div class="drawer-title">Clinical Report</div>
       <div class="drawer-actions">
+        <button id="btn-share-report" class="btn-icon-pill" type="button" title="Share or Copy Triage Snapshot">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="18" cy="5" r="3"/>
+            <circle cx="6" cy="12" r="3"/>
+            <circle cx="18" cy="19" r="3"/>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+          </svg>
+          Share
+        </button>
         <button id="btn-speak-guidance" class="btn-icon-pill" type="button" title="Listen to Voice Guidance">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
             <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
           </svg>
@@ -689,6 +711,30 @@
         <button id="close-drawer" class="close-btn" type="button">&times;</button>
       </div>
     </div>
+
+    <div class="drawer-vitals-strip">
+      <div class="dv-chip">
+        <span class="dv-k">Vascular Tone</span>
+        <span id="drawer-vascular-val" class="dv-v">--</span>
+      </div>
+      <div class="dv-chip">
+        <span class="dv-k">Coherence</span>
+        <span id="drawer-coherence-val" class="dv-v">--</span>
+      </div>
+      <div class="dv-chip">
+        <span class="dv-k">vs Baseline</span>
+        <span id="drawer-baseline-val" class="dv-v">--</span>
+      </div>
+    </div>
+
+    <div class="drawer-context-row" id="drawer-context-chips" aria-label="Check-in Context">
+      <button type="button" class="ctx-chip active" data-ctx="resting">Resting</button>
+      <button type="button" class="ctx-chip" data-ctx="post_workout">Post-Workout</button>
+      <button type="button" class="ctx-chip" data-ctx="stressed">Stressed</button>
+      <button type="button" class="ctx-chip" data-ctx="dizzy">Dizzy</button>
+      <button type="button" class="ctx-chip" data-ctx="fever">Feverish</button>
+    </div>
+
     <div id="companion-summary" class="drawer-summary-text"></div>
     <ul id="companion-advice-list" class="drawer-advice-list"></ul>
   </aside>

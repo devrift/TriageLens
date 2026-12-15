@@ -29,6 +29,7 @@ import {
   BiquadFilter,
   PeakDetector,
   PlaneOrthogonalToSkin,
+  PulseMorphologyAnalyzer,
   SignalQualityIndex,
   UniformResampler,
 } from './DSPFilters';
@@ -304,27 +305,35 @@ export class TriageCoordinator {
           isTrackingOrPlacementValid = fingerResult.isFingerPlaced;
           this.latestFingerSignal = fingerResult.signalValue !== 0 ? fingerResult.signalValue : null;
 
-          // Recover automatically if phone flash blows out the entire sensor pure white
-          if (fingerResult.isOverexposedWhiteout) {
+          // Recover gently if phone flash blows out sensor white; auto-restore torch if lighting turns dim
+          if (fingerResult.isOverexposedWhiteout && r > 240 && g > 215) {
             if (!this.hasAttemptedWhiteoutReduce) {
               this.hasAttemptedWhiteoutReduce = true;
               this.cameraManager.reduceExposureForWhiteout().catch(() => {});
             }
             if (this.whiteoutStartTimestamp === 0) {
               this.whiteoutStartTimestamp = now;
-            } else if (now - this.whiteoutStartTimestamp > 650 && this.cameraManager.isTorchOn()) {
-              // Camera HAL refused EV drop; step down torch so ambient illumination captures pulse without clipping
+            } else if (now - this.whiteoutStartTimestamp > 1400 && this.cameraManager.isTorchOn()) {
               this.cameraManager.setTorch(false).catch(() => {});
               this.whiteoutStartTimestamp = 0;
             }
           } else {
             this.whiteoutStartTimestamp = 0;
+            if (unboostedLuma < 45 && !this.cameraManager.isTorchOn() && this.cameraManager.isTorchSupported()) {
+              this.cameraManager.setTorch(true).catch(() => {});
+              this.cameraManager.restoreNeutralExposure().catch(() => {});
+            }
           }
         }
       }
 
-      // Compute effective luma: Y = 0.299R + 0.587G + 0.114B
-      const effectiveLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+      // Compute effective luma: for red-transilluminated Finger PPG (hemoglobin absorbs green),
+      // use red-weighted capillary luminance so valid red fingers are never rejected by BT.601 green weighting.
+      const bt601Luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const effectiveLuma =
+        this.mode === 'finger' && isTrackingOrPlacementValid
+          ? Math.max(bt601Luma, unboostedLuma, r * 0.72)
+          : bt601Luma;
       const rawLuma = unboostedLuma > 0 ? unboostedLuma : effectiveLuma;
 
       // Trigger one-time hardware exposure compensation boost in dim ambient scenes
@@ -618,6 +627,11 @@ export class TriageCoordinator {
     }
 
     const { pulseRhythm, stressLevel, hrvRmssdMs } = this.computeRhythmAndStress();
+    const morphology = PulseMorphologyAnalyzer.analyze(
+      this.acquiredSamples,
+      ibiStats,
+      this.config.sampleRateHz
+    );
 
     const telemetry: VitalsTelemetry = {
       timestamp: typeof performance !== 'undefined' ? performance.now() : Date.now(),
@@ -631,6 +645,9 @@ export class TriageCoordinator {
       pulseRhythm: pulseRhythm ?? 'N/A',
       stressLevel: stressLevel ?? 'N/A',
       hrvRmssdMs: hrvRmssdMs ?? undefined,
+      crestTimeMs: morphology.crestTimeMs,
+      vascularTone: morphology.vascularTone,
+      coherenceScore: morphology.coherenceScore,
       hasFacialLandmarks: this.hasDetectedFaceLandmarks,
     };
 

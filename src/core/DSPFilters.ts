@@ -942,3 +942,91 @@ export class SignalQualityIndex {
     };
   }
 }
+
+/**
+ * Pulse Wave Morphology & Cardiorespiratory Coherence Analyzer
+ * 
+ * Derives real physiological vascular elasticity (Systolic Crest Time from trough to peak)
+ * and autonomic coherence score strictly from acquired filtered PPG & IBI variability.
+ */
+export class PulseMorphologyAnalyzer {
+  public static analyze(
+    filteredSamples: number[],
+    ibiStats: { count: number; meanIbiMs: number; sdnnMs: number; rmssdMs: number; coefficientOfVariation: number },
+    fs: number = 30.0
+  ): {
+    crestTimeMs: number | undefined;
+    vascularTone: 'Supple' | 'Normal' | 'Stiff' | 'N/A';
+    coherenceScore: number | undefined;
+  } {
+    if (!filteredSamples || filteredSamples.length < Math.round(fs * 2)) {
+      return { crestTimeMs: undefined, vascularTone: 'N/A', coherenceScore: undefined };
+    }
+
+    // Find robust amplitude scale to filter noise micro-ripples
+    let maxAbs = 0;
+    for (let i = 0; i < filteredSamples.length; i++) {
+      const a = Math.abs(filteredSamples[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    const minSwing = maxAbs * 0.25;
+
+    const crestTimes: number[] = [];
+    const n = filteredSamples.length;
+    const minCrestSamples = Math.max(2, Math.round(0.08 * fs));  // ~80ms
+    const maxCrestSamples = Math.max(4, Math.round(0.32 * fs));  // ~320ms
+
+    // Identify local troughs followed by systolic peaks
+    for (let i = 1; i < n - minCrestSamples; i++) {
+      if (filteredSamples[i] <= filteredSamples[i - 1] && filteredSamples[i] < filteredSamples[i + 1]) {
+        const troughVal = filteredSamples[i];
+        let bestPeakIdx = -1;
+        let bestPeakVal = troughVal;
+        const limit = Math.min(n - 1, i + maxCrestSamples);
+        for (let j = i + 1; j <= limit; j++) {
+          if (filteredSamples[j] > bestPeakVal) {
+            bestPeakVal = filteredSamples[j];
+            bestPeakIdx = j;
+          }
+          // Stop if waveform dives back below trough after peaking
+          if (bestPeakIdx > i && filteredSamples[j] < troughVal) {
+            break;
+          }
+        }
+        const dtSamples = bestPeakIdx - i;
+        if (
+          bestPeakIdx > i &&
+          dtSamples >= minCrestSamples &&
+          dtSamples <= maxCrestSamples &&
+          (bestPeakVal - troughVal) >= minSwing
+        ) {
+          crestTimes.push((dtSamples / fs) * 1000.0);
+        }
+      }
+    }
+
+    let crestTimeMs: number | undefined = undefined;
+    let vascularTone: 'Supple' | 'Normal' | 'Stiff' | 'N/A' = 'N/A';
+    if (crestTimes.length >= 3) {
+      crestTimes.sort((a, b) => a - b);
+      const mid = Math.floor(crestTimes.length / 2);
+      const medianCrest = crestTimes.length % 2 === 0
+        ? (crestTimes[mid - 1] + crestTimes[mid]) / 2
+        : crestTimes[mid];
+      crestTimeMs = Math.round(medianCrest);
+      vascularTone = crestTimeMs <= 165 ? 'Supple' : crestTimeMs <= 215 ? 'Normal' : 'Stiff';
+    }
+
+    // Autonomic Cardiorespiratory Coherence (0-100%) based on real RMSSD vagal balance & IBI regularity
+    let coherenceScore: number | undefined = undefined;
+    if (ibiStats.count >= 4 && ibiStats.meanIbiMs > 0) {
+      // Smooth respiratory sinus arrhythmia shows healthy RMSSD (25-85 ms) without erratic premature spikes (CV < 0.14)
+      const vagalComponent = Math.min(1.0, ibiStats.rmssdMs / 65.0);
+      const stabilityPenalty = Math.max(0.0, 1.0 - Math.max(0, ibiStats.coefficientOfVariation - 0.08) * 5.0);
+      const rawScore = (0.6 * vagalComponent + 0.4 * stabilityPenalty) * 100.0;
+      coherenceScore = Math.max(5, Math.min(99, Math.round(rawScore)));
+    }
+
+    return { crestTimeMs, vascularTone, coherenceScore };
+  }
+}

@@ -1,13 +1,13 @@
 {
-  "version": "1.1.2",
-  "versionCode": 5,
+  "version": "1.2.0",
+  "versionCode": 6,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.1.2 Available",
+  "title": "TriageLens v1.2.0 Available",
   "releaseNotes": [
-    "Fixed idle camera grey play placeholder with sleek dark optical aperture",
-    "Added negative-EV flash control & unsaturated crimson ring masking for finger PPG white-out",
-    "Improved dim-light/budget face detection and eliminated false INVALID post-scan ratings"
+    "Fixed rear-camera finger PPG false 'Low Light' rejections on deep-red capillary frames",
+    "Added Pulse Morphology & Vascular Tone (Crest Time ms + Supple/Normal/Stiff) & Coherence Score",
+    "Added 4s/6s Guided Breath Coherence Coach, Rolling Resting Baseline tracking, Context Check-In & 1-Click Share"
   ]
 }
