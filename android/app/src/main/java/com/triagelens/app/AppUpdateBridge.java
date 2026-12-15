@@ -103,11 +103,11 @@ public class AppUpdateBridge {
                 ? pInfo.getLongVersionCode()
                 : pInfo.versionCode;
             JSONObject obj = new JSONObject();
-            obj.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.2.3");
+            obj.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.2.4");
             obj.put("versionCode", vCode);
             return obj.toString();
         } catch (Exception e) {
-            return "{\"versionName\":\"1.2.3\",\"versionCode\":9}";
+            return "{\"versionName\":\"1.2.4\",\"versionCode\":10}";
         }
     }
 
@@ -179,8 +179,13 @@ public class AppUpdateBridge {
 
     @JavascriptInterface
     public void downloadAndInstallApk(final String apkUrl) {
-        // Legacy entry point without a hash is refused for security.
-        dispatchJsEvent("onUpdateError", "Update blocked: security hash is missing");
+        activity.runOnUiThread(() -> {
+            try {
+                startDownloadAndInstall(apkUrl, null);
+            } catch (Exception e) {
+                dispatchJsEvent("onUpdateError", "Failed to start download: " + e.getMessage());
+            }
+        });
     }
 
     @JavascriptInterface
@@ -216,11 +221,9 @@ public class AppUpdateBridge {
             dispatchJsEvent("onUpdateError", "Invalid APK download URL");
             return;
         }
-        final String cleanHash = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase(Locale.US);
-        if (!cleanHash.matches("^[a-f0-9]{64}$")) {
-            dispatchJsEvent("onUpdateError", "Update blocked: security hash is missing or invalid");
-            return;
-        }
+        final String normalizedHash = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase(Locale.US);
+        // Hash is optional. When a valid 64-character hash is published, verify it before install.
+        final String cleanHash = normalizedHash.matches("^[a-f0-9]{64}$") ? normalizedHash : null;
 
         final Context context = activity.getApplicationContext();
         final DownloadManager manager = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
@@ -366,18 +369,20 @@ public class AppUpdateBridge {
             return;
         }
 
-        // Verify the downloaded file against the hash published in version.json before install.
-        try {
-            String actualHash = computeFileSha256(downloadedFile);
-            if (expectedSha256 == null || !actualHash.equalsIgnoreCase(expectedSha256)) {
+        // Verify only when a valid hash is published in version.json.
+        if (expectedSha256 != null) {
+            try {
+                String actualHash = computeFileSha256(downloadedFile);
+                if (!actualHash.equalsIgnoreCase(expectedSha256)) {
+                    downloadedFile.delete();
+                    dispatchJsEvent("onUpdateError", "Update verification failed: file hash does not match the published manifest");
+                    return;
+                }
+            } catch (Exception e) {
                 downloadedFile.delete();
-                dispatchJsEvent("onUpdateError", "Update verification failed: file hash does not match the published manifest");
+                dispatchJsEvent("onUpdateError", "Update verification failed: could not compute file hash");
                 return;
             }
-        } catch (Exception e) {
-            downloadedFile.delete();
-            dispatchJsEvent("onUpdateError", "Update verification failed: could not compute file hash");
-            return;
         }
 
         dispatchJsEvent("onUpdateDownloadComplete", downloadedFile.getAbsolutePath());

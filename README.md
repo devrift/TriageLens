@@ -46,6 +46,7 @@
 7. **Safety Limits:**
    - A clear "not a medical device" notice on the landing page, scanner, report, and shared text.
    - `CRITICAL` results show an emergency banner and put a call-emergency-services instruction first.
+   - In-app Android updates verify the APK SHA-256 when the manifest publishes it, and still work when it is empty.
    - Symmetry shows "Not checked" when no face landmarks were found, instead of 0 (normal).
 
 ---
@@ -97,9 +98,9 @@ The `/api/companion` function checks the `Origin` header (only the official site
 ## 📦 Release Checklist (Android APK)
 
 1. Build and sign the APK, then update `versionCode` / `version` in `android/app/build.gradle` and `package.json`.
-2. Compute the APK hash: `sha256sum triage-lens.apk` (or `Get-FileHash -Algorithm SHA256` in PowerShell).
+2. Optional but recommended: compute the APK hash with `sha256sum triage-lens.apk` (or `Get-FileHash -Algorithm SHA256` in PowerShell).
 3. Put the 64-character lowercase hex hash in `sha256` in `public/version.json` and in the manifest served at `https://tagemeds.vercel.app/version.json`.
-4. The Android app refuses to install an in-app update if the hash is missing or does not match the downloaded file.
+4. When `sha256` is present, the Android app verifies the downloaded APK and refuses a mismatch. When `sha256` is empty, the in-app update still runs without hash verification so users are never blocked.
 
 ---
 

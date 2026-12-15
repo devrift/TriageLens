@@ -19,8 +19,8 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('correctly reports installed version fallback when native bridge is absent', () => {
     const info = UpdateService.getInstalledVersionInfo();
-    expect(info.versionName).toBe('1.2.3');
-    expect(info.versionCode).toBe(9);
+    expect(info.versionName).toBe('1.2.4');
+    expect(info.versionCode).toBe(10);
   });
 
   it('canRequestPackageInstalls defaults to true on web/browser environments', () => {
@@ -49,10 +49,13 @@ describe('UpdateService: In-App Update Engine', () => {
     UpdateService.openUnknownSourcesSettings();
     expect((window as any).AndroidAppUpdater.openUnknownSourcesSettings).toHaveBeenCalledTimes(1);
 
-    // Missing hash blocks the in-app native install
-    const blocked = UpdateService.startUpdate('/triage-lens.apk');
-    expect(blocked).toBe(false);
-    expect((window as any).AndroidAppUpdater.downloadAndInstallApkWithHash).not.toHaveBeenCalled();
+    // Empty hash must NOT block the in-app native install (unverified path)
+    const startedWithoutHash = UpdateService.startUpdate('/triage-lens.apk');
+    expect(startedWithoutHash).toBe(true);
+    expect((window as any).AndroidAppUpdater.downloadAndInstallApkWithHash).toHaveBeenCalledWith(
+      'https://tagemeds.vercel.app/triage-lens.apk',
+      ''
+    );
 
     // Valid hash starts the verified download
     const hash = 'a'.repeat(64);
@@ -61,6 +64,24 @@ describe('UpdateService: In-App Update Engine', () => {
     expect((window as any).AndroidAppUpdater.downloadAndInstallApkWithHash).toHaveBeenCalledWith(
       'https://tagemeds.vercel.app/triage-lens.apk',
       hash
+    );
+  });
+
+  it('falls back to legacy bridge method when only downloadAndInstallApk exists', () => {
+    (globalThis as any).window = {
+      location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' },
+      AndroidAppUpdater: {
+        canRequestPackageInstalls: vi.fn(() => true),
+        openUnknownSourcesSettings: vi.fn(),
+        getAppVersionInfo: vi.fn(() => JSON.stringify({ versionName: '1.0.0', versionCode: 1 })),
+        downloadAndInstallApk: vi.fn(),
+      },
+    };
+
+    const started = UpdateService.startUpdate('/triage-lens.apk');
+    expect(started).toBe(true);
+    expect((window as any).AndroidAppUpdater.downloadAndInstallApk).toHaveBeenCalledWith(
+      'https://tagemeds.vercel.app/triage-lens.apk'
     );
   });
 

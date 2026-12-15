@@ -53,8 +53,8 @@ export class UpdateService {
   private static readonly LOCAL_MANIFEST_URL = '/version.json';
   private static readonly DEFAULT_APK_URL = 'https://tagemeds.vercel.app/triage-lens.apk';
   private static readonly MANIFEST_FETCH_TIMEOUT_MS = 8000;
-  private static currentVersion = '1.2.3';
-  private static currentVersionCode = 9;
+  private static currentVersion = '1.2.4';
+  private static currentVersionCode = 10;
 
   public static isNativeAndroid(): boolean {
     if (typeof window !== 'undefined' && !!window.AndroidAppUpdater) {
@@ -229,8 +229,9 @@ export class UpdateService {
   }
 
   /**
-   * Start the update. Returns false when an in-app Android install is blocked
-   * because the manifest has no valid SHA-256 hash to verify the APK against.
+   * Start the update. If the manifest publishes a valid SHA-256 hash, the Android
+   * bridge verifies the downloaded file before install. If the hash is empty or
+   * missing, the update still runs without hash verification so upgrades never block.
    */
   public static startUpdate(apkUrl: string, sha256?: string): boolean {
     let resolvedUrl = apkUrl || this.DEFAULT_APK_URL;
@@ -244,15 +245,19 @@ export class UpdateService {
     if (this.isNativeAndroid() && window.AndroidAppUpdater) {
       const bridge = window.AndroidAppUpdater;
       const cleanHash = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
-      if (!/^[a-f0-9]{64}$/.test(cleanHash)) {
-        // Never install an APK from inside the app without a published security hash.
-        return false;
-      }
-      if (typeof bridge.downloadAndInstallApkWithHash === 'function') {
+      const hasValidHash = /^[a-f0-9]{64}$/.test(cleanHash);
+      if (hasValidHash && typeof bridge.downloadAndInstallApkWithHash === 'function') {
         bridge.downloadAndInstallApkWithHash(resolvedUrl, cleanHash);
         return true;
       }
-      // Older bridge in this APK cannot verify the hash. Block the in-app install.
+      if (typeof bridge.downloadAndInstallApkWithHash === 'function') {
+        bridge.downloadAndInstallApkWithHash(resolvedUrl, '');
+        return true;
+      }
+      if (typeof bridge.downloadAndInstallApk === 'function') {
+        bridge.downloadAndInstallApk(resolvedUrl);
+        return true;
+      }
       return false;
     }
 

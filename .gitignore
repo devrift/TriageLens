@@ -14,4 +14,7 @@ dist/
 .DS_Store
 Thumbs.db
 
-.vercel/
+.vercel
+.env*
+.cloud-attachments/
+.freebuff/
