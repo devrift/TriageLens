@@ -255,9 +255,49 @@ function getCompanionEndpointUrl(): string {
   return 'https://tagemeds.vercel.app/api/companion';
 }
 
+const GUIDANCE_CACHE_TTL_MS = 10 * 60_000;
+const guidanceCache = new Map<string, { expiresAt: number; value: TriageCompanionOutput }>();
+
+const COMMON_ALLOWED_NUMBERS = [
+  '0', '1', '2', '3', '4', '5', '6', '8', '10', '12', '15', '20', '24', '30', '35', '40',
+  '45', '48', '50', '60', '72', '90', '100', '110', '120', '140', '150', '160', '180', '200',
+  '911', '112', '999',
+];
+
+function collectAllowedNumbers(value: unknown): Set<string> {
+  const allowed = new Set<string>(COMMON_ALLOWED_NUMBERS);
+  const visit = (v: unknown): void => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      allowed.add(String(v));
+      allowed.add(String(Math.round(v)));
+      allowed.add(v.toFixed(1));
+      allowed.add(v.toFixed(2));
+    } else if (typeof v === 'string') {
+      for (const m of v.match(/\d+(?:\.\d+)?/g) || []) allowed.add(m);
+    } else if (Array.isArray(v)) {
+      for (const item of v) visit(item);
+    } else if (v && typeof v === 'object') {
+      for (const item of Object.values(v as Record<string, unknown>)) visit(item);
+    }
+  };
+  visit(value);
+  return allowed;
+}
+
+function isGroundedText(text: string, allowed: Set<string>): boolean {
+  return (text.match(/\d+(?:\.\d+)?/g) || []).every((m) => allowed.has(m));
+}
+
+function clampText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  const clean = value.replace(/\s+/g, ' ').trim();
+  return clean.length <= maxLength ? clean : `${clean.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
 /**
  * Query the server-side Vercel `/api/companion` function with numerical telemetry only.
- * Returns null if the server reports `{ unconfigured: true }` or is unreachable.
+ * Returns null if the server reports `{ unconfigured: true }`, is unreachable, or returns
+ * text with numbers that are not in the scan data (hallucination guard).
  */
 async function queryVercelCompanionProxy(
   input: TriageCompanionInput,
@@ -266,18 +306,19 @@ async function queryVercelCompanionProxy(
   const endpoint = getCompanionEndpointUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 6000);
+  const payload = {
+    mode: input.mode,
+    telemetry: buildSanitizedTelemetryPayload(input.telemetry),
+    baselineDelta: input.baselineDelta,
+    patientContext: input.patientContext,
+  };
 
   try {
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({
-        mode: input.mode,
-        telemetry: buildSanitizedTelemetryPayload(input.telemetry),
-        baselineDelta: input.baselineDelta,
-        patientContext: input.patientContext,
-      }),
+      body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
@@ -293,9 +334,22 @@ async function queryVercelCompanionProxy(
       return null;
     }
 
+    const summaryText = clampText(parsed.summaryText, 160);
+    const guidanceText = clampText(parsed.guidanceText, 320);
+    if (!summaryText || !guidanceText) return null;
+
     const advice = Array.isArray(parsed.actionableAdvice)
-      ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+      ? parsed.actionableAdvice
+          .map((a) => clampText(a, 140))
+          .filter((a) => a.length > 0)
+          .slice(0, 3)
       : [];
+
+    const allowedNumbers = collectAllowedNumbers(payload);
+    if (!isGroundedText(`${summaryText} ${guidanceText} ${advice.join(' ')}`, allowedNumbers)) {
+      // AI mentioned a number that is not in the scan data: reject it and use offline rules.
+      return null;
+    }
 
     const severityLevel = normalizeSeverity(parsed.severityLevel, offlineFloor);
     const finalAdvice = advice.length > 0 ? advice : ['Rest comfortably.'];
@@ -304,8 +358,8 @@ async function queryVercelCompanionProxy(
     }
 
     return {
-      summaryText: parsed.summaryText.trim() || 'Vitals telemetry analyzed.',
-      guidanceText: parsed.guidanceText.trim() || 'Telemetry processed.',
+      summaryText,
+      guidanceText,
       severityLevel,
       actionableAdvice: finalAdvice,
       isOfflineFallback: false,
@@ -334,14 +388,29 @@ export async function getTriageGuidance(input: TriageCompanionInput): Promise<Tr
     return offlineGuidance;
   }
 
+  // Reuse recent identical results so repeated taps do not spend API credits.
+  const cacheKey = JSON.stringify({
+    mode: input.mode,
+    telemetry: buildSanitizedTelemetryPayload(input.telemetry),
+    baselineDelta: input.baselineDelta,
+    patientContext: input.patientContext,
+  });
+  const cached = guidanceCache.get(cacheKey);
+  if (cached && Date.now() <= cached.expiresAt) {
+    return cached.value;
+  }
+  if (cached) guidanceCache.delete(cacheKey);
+
   // 1. Prefer server-side Vercel proxy so API keys never ship in client/APK bundles
   try {
     const proxyResult = await queryVercelCompanionProxy(input, offlineGuidance.severityLevel);
     if (proxyResult) {
+      if (guidanceCache.size > 30) guidanceCache.clear();
+      guidanceCache.set(cacheKey, { expiresAt: Date.now() + GUIDANCE_CACHE_TTL_MS, value: proxyResult });
       return proxyResult;
     }
   } catch {
-    // Fall through to optional direct Node/server keys or deterministic offline fallback
+    // Fall through to deterministic offline fallback
   }
 
   // The proxy is the only online path. Never call AI providers directly from the client.

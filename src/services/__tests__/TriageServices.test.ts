@@ -553,10 +553,32 @@ describe('Triage Services Test Suite', () => {
 
       const fallbackOut = await getTriageGuidance({
         mode: 'face',
-        telemetry: sampleTelemetry,
+        // Different timestamp avoids the in-memory guidance cache from the call above.
+        telemetry: { ...sampleTelemetry, timestamp: 1700000000777 },
       });
       expect(fallbackOut.isOfflineFallback).toBe(true);
       expect(fallbackOut.severityLevel).toBe('NORMAL');
+    });
+
+    it('rejects AI text that mentions numbers missing from the scan data and uses offline guidance', async () => {
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          summaryText: 'Your blood oxygen is 31337 percent.',
+          guidanceText: 'Everything is fine.',
+          severityLevel: 'NORMAL',
+          actionableAdvice: ['Rest'],
+        }),
+      })) as any;
+
+      const out = await getTriageGuidance({
+        mode: 'face',
+        telemetry: { ...sampleTelemetry, timestamp: 1700000000123, heartRateBpm: 73 },
+      });
+      expect(out.isOfflineFallback).toBe(true);
+      expect(out.summaryText).not.toContain('31337');
+      expect(out.guidanceText).not.toContain('31337');
     });
 
     it('Vercel api/companion handler validates methods, unconfigured state, and server-side LLM safety floor', async () => {

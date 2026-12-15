@@ -1138,7 +1138,7 @@ class TriageAppUI {
         this.progressBar.style.width = '100%';
         break;
       case 'COMPLETE':
-        this.qualityTextEl.textContent = 'Signal Quality: Verified';
+        this.qualityTextEl.textContent = 'Scan Complete';
         this.statusDotEl.className = 'status-dot';
         this.cameraStatusText.textContent = 'Scan Complete';
         this.btnPrimaryScan.textContent = 'Initiate Scan';

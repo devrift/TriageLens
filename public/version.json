@@ -1,14 +1,14 @@
 {
-  "version": "1.2.4",
-  "versionCode": 10,
+  "version": "1.2.5",
+  "versionCode": 11,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.4 Available",
+  "title": "TriageLens v1.2.5 Available",
   "releaseNotes": [
-    "Medical disclaimer and critical emergency guidance in reports",
-    "In-app updates no longer block when no APK hash is published",
-    "Hardened server-side companion proxy and fixed symmetry display without face landmarks"
+    "New minimal glass app icon",
+    "Faster, low-cost AI companion with hallucination guard and caching",
+    "Fewer API calls per scan; in-app updates work without a hash"
   ]
 }

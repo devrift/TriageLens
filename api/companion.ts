@@ -41,7 +41,107 @@ function isAllowedOrigin(origin: string): boolean {
 // Best-effort in-memory rate limit per client IP.
 // Serverless instances can restart or scale, so treat this as a first layer of defense.
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 20;
+const RATE_LIMIT_MAX_REQUESTS = 8;
+
+// Low-cost, fast models. Small prompts + capped output tokens keep API credit use low.
+const OPENROUTER_MODEL = 'google/gemini-2.5-flash-lite';
+const GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const MAX_OUTPUT_TOKENS = 220;
+const CACHE_TTL_MS = 10 * 60_000;
+const companionCache = new Map<string, { expiresAt: number; value: Record<string, unknown> }>();
+
+function getCachedCompanion(key: string): Record<string, unknown> | null {
+  const hit = companionCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    companionCache.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+
+function setCachedCompanion(key: string, value: Record<string, unknown>): void {
+  if (companionCache.size > 300) companionCache.clear();
+  companionCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+}
+
+// Numbers the model may mention without inventing them (small thresholds and rounding).
+const COMMON_ALLOWED_NUMBERS = [
+  '0', '1', '2', '3', '4', '5', '6', '8', '10', '12', '15', '20', '24', '30', '35', '40',
+  '45', '48', '50', '60', '72', '90', '100', '110', '120', '140', '150', '160', '180', '200',
+  '911', '112', '999',
+];
+
+function collectAllowedNumbers(payload: unknown): Set<string> {
+  const allowed = new Set<string>(COMMON_ALLOWED_NUMBERS);
+  const visit = (value: unknown): void => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      allowed.add(String(value));
+      allowed.add(String(Math.round(value)));
+      allowed.add(value.toFixed(1));
+      allowed.add(value.toFixed(2));
+    } else if (typeof value === 'string') {
+      const matches = value.match(/\d+(?:\.\d+)?/g) || [];
+      for (const m of matches) allowed.add(m);
+    } else if (Array.isArray(value)) {
+      for (const v of value) visit(v);
+    } else if (value && typeof value === 'object') {
+      for (const v of Object.values(value as Record<string, unknown>)) visit(v);
+    }
+  };
+  visit(payload);
+  return allowed;
+}
+
+function isGroundedText(text: string, allowed: Set<string>): boolean {
+  const matches = text.match(/\d+(?:\.\d+)?/g) || [];
+  return matches.every((m) => allowed.has(m));
+}
+
+function clampText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+const LLM_RULES =
+  'You are TriageLens, a careful non-diagnostic screening assistant. ' +
+  'Use ONLY the numbers present in the input data. Never invent or estimate numbers, diagnoses, diseases, medicines, or facts. ' +
+  'Never say the app diagnoses or rules out a condition. Keep summaryText under 140 characters and guidanceText under 260 characters. ' +
+  'Return 1 to 3 short actionableAdvice items. Reply with strict JSON only: ' +
+  '{"summaryText":"","guidanceText":"","severityLevel":"NORMAL|ELEVATED|CRITICAL|INVALID","actionableAdvice":[""]}.';
+
+function normalizeLlmOutput(
+  parsed: Record<string, unknown>,
+  floor: SeverityLevel,
+  payload: unknown
+) {
+  const allowed = collectAllowedNumbers(payload);
+  const summaryText = clampText(parsed.summaryText, 160);
+  const guidanceText = clampText(parsed.guidanceText, 320);
+  if (!summaryText || !guidanceText) {
+    throw new Error('Incomplete AI response');
+  }
+  const advice = Array.isArray(parsed.actionableAdvice)
+    ? parsed.actionableAdvice
+        .map((a) => clampText(a, 140))
+        .filter((a) => a.length > 0)
+        .slice(0, 3)
+    : [];
+  const allText = `${summaryText} ${guidanceText} ${advice.join(' ')}`;
+  if (!isGroundedText(allText, allowed)) {
+    throw new Error('Ungrounded numbers in AI response');
+  }
+  return {
+    summaryText,
+    guidanceText,
+    severityLevel: normalizeSeverity(parsed.severityLevel, floor),
+    actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
+    isOfflineFallback: false,
+    generatedAt: Date.now(),
+  };
+}
 const rateLimitStore = new Map<string, number[]>();
 
 function getClientIp(req: any): string {
@@ -230,10 +330,8 @@ async function callOpenRouter(
   floor: SeverityLevel
 ) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
   try {
-    const systemPrompt =
-      `You are TriageLens, a calm, non-alarmist clinical triage assistant. Provide objective, reassuring analysis in JSON with fields: summaryText, guidanceText, severityLevel ('NORMAL'|'ELEVATED'|'CRITICAL'|'INVALID'), actionableAdvice (array).`;
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -242,13 +340,14 @@ async function callOpenRouter(
       },
       signal: controller.signal,
       body: JSON.stringify({
-        model: 'openai/gpt-4o-mini',
+        model: OPENROUTER_MODEL,
         messages: [
-          { role: 'system', content: systemPrompt },
+          { role: 'system', content: LLM_RULES },
           { role: 'user', content: JSON.stringify(payload) },
         ],
         response_format: { type: 'json_object' },
-        temperature: 0.2,
+        temperature: 0.1,
+        max_tokens: MAX_OUTPUT_TOKENS,
       }),
     });
 
@@ -262,23 +361,7 @@ async function callOpenRouter(
       throw new Error('Empty OpenRouter response');
     }
 
-    const parsed = parseLlmJson(content);
-    const advice = Array.isArray(parsed.actionableAdvice)
-      ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
-      : [];
-
-    return {
-      summaryText: typeof parsed.summaryText === 'string' && parsed.summaryText.trim()
-        ? parsed.summaryText
-        : 'Vitals telemetry analyzed.',
-      guidanceText: typeof parsed.guidanceText === 'string' && parsed.guidanceText.trim()
-        ? parsed.guidanceText
-        : 'Telemetry processed.',
-      severityLevel: normalizeSeverity(parsed.severityLevel, floor),
-      actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
-      isOfflineFallback: false,
-      generatedAt: Date.now(),
-    };
+    return normalizeLlmOutput(parseLlmJson(content), floor, payload);
   } finally {
     clearTimeout(timeoutId);
   }
@@ -290,32 +373,11 @@ async function callGemini(
   floor: SeverityLevel
 ) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
   try {
-    const t = payload.telemetry;
-    const prompt = `You are TriageLens, a calm, reassuring, clinical triage AI assistant.
-Analyze these non-invasive vital signs collected client-side via optical telemetry:
-- Scan Mode: ${payload.mode}
-- Heart Rate: ${t.heartRateBpm} BPM
-- Respiration Rate: ${t.respirationRateRpm} RPM
-- Facial Asymmetry Delta: ${t.strokeAsymmetryDelta} (normal < 0.05, alert >= 0.12)
-- HRV RMSSD: ${t.hrvRmssdMs ?? 'N/A'} ms
-- Vascular Tone / Crest Time: ${t.vascularTone ?? 'N/A'} (${t.crestTimeMs ?? 'N/A'} ms)
-- Cardiorespiratory Coherence: ${t.coherenceScore ?? 'N/A'}%
-- Signal Quality Index: ${t.sqiScore}
-${payload.patientContext ? `- Patient Self-Reported Context: ${payload.patientContext}` : ''}
-${payload.baselineDelta ? `- Baseline HR delta: ${payload.baselineDelta.deltaHeartRateBpm} BPM` : ''}
-
-Respond STRICTLY in valid JSON matching this schema:
-{
-  "summaryText": "short 1-sentence summary",
-  "guidanceText": "calm, non-alarmist explanation of vitals",
-  "severityLevel": "NORMAL" | "ELEVATED" | "CRITICAL" | "INVALID",
-  "actionableAdvice": ["step 1", "step 2"]
-}`;
-
+    const prompt = `${LLM_RULES}\n\nInput data:\n${JSON.stringify(payload)}`;
     const response = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: 'POST',
         headers: {
@@ -325,7 +387,11 @@ Respond STRICTLY in valid JSON matching this schema:
         signal: controller.signal,
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
+          },
         }),
       }
     );
@@ -340,23 +406,7 @@ Respond STRICTLY in valid JSON matching this schema:
       throw new Error('Empty Gemini response');
     }
 
-    const parsed = parseLlmJson(rawText);
-    const advice = Array.isArray(parsed.actionableAdvice)
-      ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
-      : [];
-
-    return {
-      summaryText: typeof parsed.summaryText === 'string' && parsed.summaryText.trim()
-        ? parsed.summaryText
-        : 'Vitals telemetry analyzed.',
-      guidanceText: typeof parsed.guidanceText === 'string' && parsed.guidanceText.trim()
-        ? parsed.guidanceText
-        : 'All metrics analyzed successfully.',
-      severityLevel: normalizeSeverity(parsed.severityLevel, floor),
-      actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
-      isOfflineFallback: false,
-      generatedAt: Date.now(),
-    };
+    return normalizeLlmOutput(parseLlmJson(rawText), floor, payload);
   } finally {
     clearTimeout(timeoutId);
   }
@@ -438,6 +488,14 @@ export default async function handler(req: any, res: any): Promise<void> {
     patientContext,
   };
 
+  // Serve repeated identical requests from memory to save API credits.
+  const cacheKey = `${JSON.stringify(sanitizedPayload)}|${floor}`;
+  const cached = getCachedCompanion(cacheKey);
+  if (cached) {
+    res.status(200).json(cached);
+    return;
+  }
+
   const addEmergencyAdviceIfNeeded = (result: any): any => {
     if (result && result.severityLevel === 'CRITICAL' && Array.isArray(result.actionableAdvice)) {
       if (!result.actionableAdvice.includes(EMERGENCY_ADVICE)) {
@@ -449,8 +507,9 @@ export default async function handler(req: any, res: any): Promise<void> {
 
   if (openRouterKey) {
     try {
-      const result = await callOpenRouter(sanitizedPayload, openRouterKey, floor);
-      res.status(200).json(addEmergencyAdviceIfNeeded(result));
+      const result = addEmergencyAdviceIfNeeded(await callOpenRouter(sanitizedPayload, openRouterKey, floor));
+      setCachedCompanion(cacheKey, result);
+      res.status(200).json(result);
       return;
     } catch {
       // Fall through to Gemini if configured
@@ -459,8 +518,9 @@ export default async function handler(req: any, res: any): Promise<void> {
 
   if (geminiKey) {
     try {
-      const result = await callGemini(sanitizedPayload, geminiKey, floor);
-      res.status(200).json(addEmergencyAdviceIfNeeded(result));
+      const result = addEmergencyAdviceIfNeeded(await callGemini(sanitizedPayload, geminiKey, floor));
+      setCachedCompanion(cacheKey, result);
+      res.status(200).json(result);
       return;
     } catch {
       // Fall through

@@ -1,6 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="18" fill="#000000"/>
-  <circle cx="32" cy="32" r="20" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-opacity="0.88"/>
-  <circle cx="32" cy="32" r="10" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-dasharray="4 3" stroke-opacity="0.6"/>
-  <circle cx="32" cy="32" r="3.5" fill="#ffffff"/>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="70%">
+      <stop offset="0%" stop-color="#0e4a63"/>
+      <stop offset="100%" stop-color="#05070a"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="1.6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="12" y="12" width="40" height="40" rx="12" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.5" stroke-width="1.2"/>
+  <path d="M17 34h8l2.5-3.5 3-9 3.2 17 2.8-11 2.5 6.5H47" fill="none" stroke="#5adcff" stroke-opacity="0.55" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
+  <path d="M17 34h8l2.5-3.5 3-9 3.2 17 2.8-11 2.5 6.5H47" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

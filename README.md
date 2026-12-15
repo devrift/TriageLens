@@ -38,7 +38,9 @@
 
 5. **AI Clinical Triage Companion:**
    - Offline rule engine mapping vitals to severity levels (`NORMAL`, `ELEVATED`, `CRITICAL`, `INVALID`). These cutoffs are screening heuristics, not clinical standards.
-   - Optional online Gemini or OpenRouter guidance through the server-side `/api/companion` function. API keys stay on the server and never enter the browser bundle. It transmits numerical telemetry only, never camera frames.
+   - Optional online guidance through the server-side `/api/companion` function. API keys stay on the server and never enter the browser bundle. It transmits numerical telemetry only, never camera frames.
+   - Uses low-cost `gemini-2.5-flash-lite` with a 220-token output cap, short prompts, a 10-minute result cache on server and client, and an 8-requests-per-minute limit to keep API credit use low.
+   - Hallucination guard: AI text is rejected (falls back to offline rules) if it mentions any number that is not in the scan data, or is too long.
 
 6. **Local Session Persistence:**
    - Stores scan history and baseline delta comparisons locally for up to 180 days, with automatic in-memory fallback.

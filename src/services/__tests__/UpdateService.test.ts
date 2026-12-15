@@ -19,8 +19,8 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('correctly reports installed version fallback when native bridge is absent', () => {
     const info = UpdateService.getInstalledVersionInfo();
-    expect(info.versionName).toBe('1.2.4');
-    expect(info.versionCode).toBe(10);
+    expect(info.versionName).toBe('1.2.5');
+    expect(info.versionCode).toBe(11);
   });
 
   it('canRequestPackageInstalls defaults to true on web/browser environments', () => {
