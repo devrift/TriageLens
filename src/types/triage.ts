@@ -154,6 +154,8 @@ export interface NormalizedLandmark {
 export interface TriageSessionRecord {
   id: string;
   timestamp: number;
+  /** Epoch ms when this record was saved on this device. Used for local retention expiry. */
+  savedAt?: number;
   mode: ScanMode;
   telemetry: VitalsTelemetry;
   durationMs: number;

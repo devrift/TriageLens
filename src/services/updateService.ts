@@ -16,6 +16,8 @@ export interface AppVersionManifest {
   minRequiredVersion?: string;
   title?: string;
   releaseNotes?: string[];
+  /** SHA-256 hex digest of the release APK. Required for in-app Android install. */
+  sha256?: string;
 }
 
 export interface UpdateCheckResult {
@@ -27,6 +29,7 @@ export interface UpdateCheckResult {
   apkUrl: string;
   title: string;
   releaseNotes: string[];
+  sha256?: string;
   isNativeAndroid: boolean;
   canInstallUnknownApps: boolean;
   checkFailed?: boolean;
@@ -39,7 +42,8 @@ declare global {
       openUnknownSourcesSettings: () => void;
       getAppVersionInfo: () => string;
       fetchRemoteVersionManifest?: (manifestUrl: string) => string;
-      downloadAndInstallApk: (apkUrl: string) => void;
+      downloadAndInstallApk?: (apkUrl: string) => void;
+      downloadAndInstallApkWithHash?: (apkUrl: string, expectedSha256: string) => void;
     };
   }
 }
@@ -49,8 +53,8 @@ export class UpdateService {
   private static readonly LOCAL_MANIFEST_URL = '/version.json';
   private static readonly DEFAULT_APK_URL = 'https://tagemeds.vercel.app/triage-lens.apk';
   private static readonly MANIFEST_FETCH_TIMEOUT_MS = 8000;
-  private static currentVersion = '1.2.2';
-  private static currentVersionCode = 8;
+  private static currentVersion = '1.2.3';
+  private static currentVersionCode = 9;
 
   public static isNativeAndroid(): boolean {
     if (typeof window !== 'undefined' && !!window.AndroidAppUpdater) {
@@ -132,6 +136,9 @@ export class UpdateService {
     if (!Number.isFinite(versionCode) || versionCode <= 0) {
       throw new Error('Manifest missing valid versionCode');
     }
+    const rawSha = typeof candidate.sha256 === 'string' ? candidate.sha256.trim().toLowerCase() : '';
+    const sha256 = /^[a-f0-9]{64}$/.test(rawSha) ? rawSha : undefined;
+
     return {
       version: candidate.version.trim(),
       versionCode,
@@ -142,6 +149,7 @@ export class UpdateService {
       releaseNotes: Array.isArray(candidate.releaseNotes)
         ? candidate.releaseNotes.filter((n): n is string => typeof n === 'string')
         : undefined,
+      sha256,
     };
   }
 
@@ -195,6 +203,7 @@ export class UpdateService {
         latestVersion: manifest.version,
         latestVersionCode: manifest.versionCode,
         apkUrl: manifest.apkUrl || this.DEFAULT_APK_URL,
+        sha256: manifest.sha256,
         title: manifest.title || `TriageLens v${manifest.version} Available`,
         releaseNotes: manifest.releaseNotes || [
           'Auto low-light adjustment and improved stability.',
@@ -219,7 +228,11 @@ export class UpdateService {
     }
   }
 
-  public static startUpdate(apkUrl: string): void {
+  /**
+   * Start the update. Returns false when an in-app Android install is blocked
+   * because the manifest has no valid SHA-256 hash to verify the APK against.
+   */
+  public static startUpdate(apkUrl: string, sha256?: string): boolean {
     let resolvedUrl = apkUrl || this.DEFAULT_APK_URL;
     if (resolvedUrl.startsWith('/')) {
       const origin = this.isNativeAndroid()
@@ -229,8 +242,21 @@ export class UpdateService {
     }
 
     if (this.isNativeAndroid() && window.AndroidAppUpdater) {
-      window.AndroidAppUpdater.downloadAndInstallApk(resolvedUrl);
-    } else if (typeof document !== 'undefined' && document.body) {
+      const bridge = window.AndroidAppUpdater;
+      const cleanHash = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+      if (!/^[a-f0-9]{64}$/.test(cleanHash)) {
+        // Never install an APK from inside the app without a published security hash.
+        return false;
+      }
+      if (typeof bridge.downloadAndInstallApkWithHash === 'function') {
+        bridge.downloadAndInstallApkWithHash(resolvedUrl, cleanHash);
+        return true;
+      }
+      // Older bridge in this APK cannot verify the hash. Block the in-app install.
+      return false;
+    }
+
+    if (typeof document !== 'undefined' && document.body) {
       const link = document.createElement('a');
       link.href = resolvedUrl;
       link.download = 'triage-lens.apk';
@@ -238,7 +264,9 @@ export class UpdateService {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      return true;
     }
+    return false;
   }
 
   private static compareSemver(vA: string, vB: string): number {

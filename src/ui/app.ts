@@ -29,6 +29,8 @@ import {
   getTriageGuidance,
   speakGuidance,
   stopSpeaking,
+  EMERGENCY_ADVICE,
+  MEDICAL_DISCLAIMER,
 } from '../services/triageCompanion';
 import { UpdateService, UpdateCheckResult } from '../services/updateService';
 
@@ -114,6 +116,11 @@ class TriageAppUI {
   private btnClearHistory!: HTMLButtonElement;
   private clearConfirmTimer: ReturnType<typeof setTimeout> | null = null;
   private isConfirmingClear: boolean = false;
+  private exportConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+  private isConfirmingExport: boolean = false;
+
+  // Emergency banner shown in the clinical report for CRITICAL results
+  private emergencyBanner: HTMLElement | null = null;
 
   // Settings Tab DOM
   private diagOfflineModelsEl!: HTMLElement;
@@ -245,9 +252,12 @@ class TriageAppUI {
 
     const isProtoNative =
       window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:';
+    const isLocalSecureHost =
+      window.location.hostname === 'localhost' &&
+      (window.location.protocol === 'https:' || window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:');
     const isAndroidWebView =
       /Android/i.test(navigator.userAgent) &&
-      (/; wv\)/i.test(navigator.userAgent) || window.location.hostname === 'localhost');
+      (/; wv\)/i.test(navigator.userAgent) || isLocalSecureHost);
     const isAppRoute =
       window.location.pathname === '/app' ||
       window.location.pathname.startsWith('/app/') ||
@@ -392,7 +402,25 @@ class TriageAppUI {
       this.refreshHistory();
     });
 
-    this.btnExportHistory.addEventListener('click', () => this.exportHistoryJson());
+    this.btnExportHistory.addEventListener('click', () => {
+      const sessions = listSessions(1);
+      if (sessions.length === 0) return;
+
+      // Two-step confirm so health data is only exported after a deliberate second tap.
+      if (!this.isConfirmingExport) {
+        this.isConfirmingExport = true;
+        this.btnExportHistory.textContent = 'Confirm?';
+        this.btnExportHistory.classList.add('confirming');
+        if (this.exportConfirmTimer !== null) clearTimeout(this.exportConfirmTimer);
+        this.exportConfirmTimer = setTimeout(() => {
+          this.resetExportConfirmState();
+        }, 3000);
+        return;
+      }
+
+      this.resetExportConfirmState();
+      this.exportHistoryJson();
+    });
 
     // Settings tab elements
     this.diagOfflineModelsEl = document.getElementById('diag-offline-models') as HTMLElement;
@@ -460,6 +488,8 @@ class TriageAppUI {
     this.modalBtnInstall = document.getElementById('modal-btn-install') as HTMLButtonElement;
 
     this.initUpdateListeners();
+
+    this.emergencyBanner = document.getElementById('emergency-banner');
 
     // Clinical Drawer elements
     this.companionDrawer = document.getElementById('companion-drawer') as HTMLElement;
@@ -555,6 +585,18 @@ class TriageAppUI {
     if (this.btnClearHistory) {
       this.btnClearHistory.textContent = 'Clear';
       this.btnClearHistory.classList.remove('confirming');
+    }
+  }
+
+  private resetExportConfirmState(): void {
+    this.isConfirmingExport = false;
+    if (this.exportConfirmTimer !== null) {
+      clearTimeout(this.exportConfirmTimer);
+      this.exportConfirmTimer = null;
+    }
+    if (this.btnExportHistory && this.btnExportHistory.textContent === 'Confirm?') {
+      this.btnExportHistory.textContent = 'Export';
+      this.btnExportHistory.classList.remove('confirming');
     }
   }
 
@@ -770,27 +812,22 @@ class TriageAppUI {
 
     const stage = document.getElementById('hero-3d-stage');
     const reveals = Array.from(document.querySelectorAll<HTMLElement>('.reveal-3d'));
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    if (prefersReducedMotion || typeof IntersectionObserver === 'undefined') {
-      reveals.forEach((el) => el.classList.add('is-revealed'));
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-revealed');
+    if (typeof IntersectionObserver !== 'undefined') {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('is-revealed');
+            }
           }
-        }
-      },
-      { threshold: 0.12, rootMargin: '0px 0px -8% 0px' }
-    );
-    reveals.forEach((el) => observer.observe(el));
+        },
+        { threshold: 0.12, rootMargin: '0px 0px -8% 0px' }
+      );
+      reveals.forEach((el) => observer.observe(el));
+    } else {
+      reveals.forEach((el) => el.classList.add('is-revealed'));
+    }
 
     let targetTiltX = 0;
     let targetTiltY = 0;
@@ -848,6 +885,7 @@ class TriageAppUI {
     }
     if (tab !== 'history') {
       this.resetClearConfirmState();
+      this.resetExportConfirmState();
     }
 
     (Object.keys(this.tabViews) as AppTab[]).forEach((t) => {
@@ -1317,10 +1355,10 @@ class TriageAppUI {
     this.qualityTextEl.textContent = sqiValid ? `Signal Quality: ${sqiPct}%` : 'Signal Quality: N/A';
 
     if (this.currentMode === 'finger' || !telemetry.hasFacialLandmarks) {
-      this.asymmetryEl.textContent = this.currentMode === 'finger' ? 'N/A' : 'Optical Only';
+      this.asymmetryEl.textContent = 'Not checked';
       this.asymmetryEl.style.color = '';
       this.asymmetrySubEl.textContent =
-        this.currentMode === 'finger' ? 'Face mode only' : 'No 3D landmarks';
+        this.currentMode === 'finger' ? 'Face mode only' : 'No face landmarks detected';
     } else {
       const isAsymmetric = telemetry.strokeAsymmetryDelta >= 0.12;
       this.asymmetryEl.textContent = isAsymmetric ? 'Asymmetric' : 'Normal';
@@ -1388,18 +1426,37 @@ class TriageAppUI {
       return;
     }
 
+    const isCritical = guidance.severityLevel === 'CRITICAL';
+
     this.severityPill.textContent = guidance.severityLevel;
     this.severityPill.className = `severity-pill ${guidance.severityLevel}`;
     this.companionSummaryEl.textContent = `${guidance.summaryText} ${guidance.guidanceText}`;
 
+    if (this.emergencyBanner) {
+      if (isCritical) {
+        this.emergencyBanner.textContent = EMERGENCY_ADVICE;
+        this.emergencyBanner.style.display = 'block';
+      } else {
+        this.emergencyBanner.textContent = '';
+        this.emergencyBanner.style.display = 'none';
+      }
+    }
+
+    const adviceItems = [...guidance.actionableAdvice];
+    if (isCritical && !adviceItems.includes(EMERGENCY_ADVICE)) {
+      adviceItems.unshift(EMERGENCY_ADVICE);
+    }
+
     this.companionAdviceList.innerHTML = '';
-    guidance.actionableAdvice.forEach((adv) => {
+    adviceItems.forEach((adv) => {
       const li = document.createElement('li');
       li.textContent = adv;
       this.companionAdviceList.appendChild(li);
     });
 
-    this.latestGuidanceSpeechText = `${guidance.summaryText}. ${guidance.guidanceText}`;
+    this.latestGuidanceSpeechText = isCritical
+      ? `${EMERGENCY_ADVICE} ${guidance.summaryText}. ${guidance.guidanceText}`
+      : `${guidance.summaryText}. ${guidance.guidanceText}`;
     this.btnOpenInsights.style.display = 'inline-flex';
     this.companionDrawer.style.display = 'block';
 
@@ -1461,6 +1518,8 @@ class TriageAppUI {
       `Stroke Symmetry Δ: ${asymLine}`,
       `Signal Quality: ${Math.round(t.sqiScore * 100)}%`,
       `Context: ${this.selectedPatientContext}`,
+      '',
+      MEDICAL_DISCLAIMER,
     ];
     const text = lines.join('\n');
 
@@ -1538,6 +1597,7 @@ class TriageAppUI {
     if (this.btnClearHistory) this.btnClearHistory.disabled = !hasSessions;
     if (!hasSessions) {
       this.resetClearConfirmState();
+      this.resetExportConfirmState();
       const emptyCard = document.createElement('div');
       emptyCard.className = 'liquid-glass-card history-item history-empty-state';
       emptyCard.textContent = 'No recorded sessions yet. Complete a 15-second scan to log real baseline telemetry.';
@@ -1644,7 +1704,7 @@ class TriageAppUI {
     if (this.btnExportHistory) {
       this.btnExportHistory.textContent = 'Exported';
       setTimeout(() => {
-        if (this.btnExportHistory) this.btnExportHistory.textContent = 'Export';
+        if (this.btnExportHistory && !this.isConfirmingExport) this.btnExportHistory.textContent = 'Export';
       }, 1500);
     }
   }
@@ -2071,7 +2131,23 @@ class TriageAppUI {
       this.modalBtnInstall.textContent = 'Downloading...';
     }
 
-    UpdateService.startUpdate(this.activePendingUpdate.apkUrl);
+    const started = UpdateService.startUpdate(this.activePendingUpdate.apkUrl, this.activePendingUpdate.sha256);
+    if (!started) {
+      if (this.modalDownloadProgressContainer) {
+        this.modalDownloadProgressContainer.style.display = 'flex';
+      }
+      if (this.modalDownloadProgressTrack) {
+        this.modalDownloadProgressTrack.style.display = 'none';
+      }
+      if (this.modalDownloadStatusLabel) {
+        this.modalDownloadStatusLabel.textContent =
+          'In-app update is blocked because the release manifest has no security hash. Download the update from the official website instead.';
+      }
+      if (this.modalBtnInstall) {
+        this.modalBtnInstall.disabled = false;
+        this.modalBtnInstall.textContent = 'Close';
+      }
+    }
   }
 }
 

@@ -2,12 +2,12 @@
  * TriageLens AI Companion Service
  * 
  * Non-UI clinical guidance and optional audio summary generator.
- * Operates offline deterministically by default; connects to Gemini or OpenRouter
- * when API keys are configured in environment variables (.env.local).
+ * Operates offline deterministically by default; when online it calls the
+ * server-side Vercel `/api/companion` proxy. API keys live only on the server.
  * 
  * Invariants:
  *   - NEVER transmits raw camera frames, video, or pixel buffers (numerical telemetry only).
- *   - NEVER logs or reveals API key secret values.
+ *   - NEVER reads or embeds API keys on the client.
  *   - Always provides a robust, calm, deterministic offline fallback.
  */
 
@@ -17,9 +17,6 @@ import {
   VitalsTelemetry,
 } from '../types/triage';
 
-declare const __GEMINI_API_KEY__: string | undefined;
-declare const __OPENROUTER_API_KEY__: string | undefined;
-
 const VALID_SEVERITIES: ReadonlyArray<TriageCompanionOutput['severityLevel']> = [
   'NORMAL',
   'ELEVATED',
@@ -27,48 +24,16 @@ const VALID_SEVERITIES: ReadonlyArray<TriageCompanionOutput['severityLevel']> = 
   'INVALID',
 ];
 
-function sanitizeKey(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed === 'undefined' || trimmed === 'null') return undefined;
-  return trimmed;
-}
-
 /**
- * Safely inspect environment keys without logging or leaking secrets.
+ * Emergency sentence added to every CRITICAL result. Kept in one place so the
+ * offline path, the proxy path, and the UI all use the same wording.
  */
-function getApiKeys(): { geminiKey?: string; openRouterKey?: string } {
-  let geminiKey: string | undefined;
-  let openRouterKey: string | undefined;
+export const EMERGENCY_ADVICE =
+  'This reading is marked critical. Call your local emergency number now (for example 911 in the US, 112 in the EU, or 999 in the UK). Do not use this app to decide about treatment.';
 
-  try {
-    if (typeof __GEMINI_API_KEY__ !== 'undefined') {
-      geminiKey = sanitizeKey(__GEMINI_API_KEY__);
-    }
-    if (typeof __OPENROUTER_API_KEY__ !== 'undefined') {
-      openRouterKey = sanitizeKey(__OPENROUTER_API_KEY__);
-    }
-  } catch {}
+export const MEDICAL_DISCLAIMER =
+  'TriageLens is a screening and wellness tool only. It is not a medical device and does not diagnose disease. In an emergency, call your local emergency number.';
 
-  try {
-    const metaEnv = (import.meta as { env?: Record<string, unknown> })?.env;
-    if (metaEnv) {
-      geminiKey = geminiKey || sanitizeKey(metaEnv.VITE_GEMINI_API_KEY) || sanitizeKey(metaEnv.GEMINI_API_KEY);
-      openRouterKey =
-        openRouterKey || sanitizeKey(metaEnv.VITE_OPENROUTER_API_KEY) || sanitizeKey(metaEnv.OPENROUTER_API_KEY);
-    }
-  } catch {}
-
-  try {
-    if (typeof process !== 'undefined' && process.env) {
-      geminiKey = geminiKey || sanitizeKey(process.env.VITE_GEMINI_API_KEY) || sanitizeKey(process.env.GEMINI_API_KEY);
-      openRouterKey =
-        openRouterKey || sanitizeKey(process.env.VITE_OPENROUTER_API_KEY) || sanitizeKey(process.env.OPENROUTER_API_KEY);
-    }
-  } catch {}
-
-  return { geminiKey, openRouterKey };
-}
 
 /**
  * Whitelist strictly numerical/clinical telemetry fields so zero pixel buffers,
@@ -89,19 +54,6 @@ function buildSanitizedTelemetryPayload(telemetry: VitalsTelemetry): Record<stri
     vascularTone: telemetry.vascularTone,
     coherenceScore: telemetry.coherenceScore,
   };
-}
-
-function parseJsonResponse(rawText: string): Record<string, unknown> {
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  const parsed = JSON.parse(cleaned);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Malformed AI JSON payload');
-  }
-  return parsed as Record<string, unknown>;
 }
 
 function normalizeSeverity(
@@ -165,10 +117,12 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
 
   const safeAsymmetry = Number.isFinite(strokeAsymmetryDelta) ? strokeAsymmetryDelta : 0;
   const hasValidRr = Number.isFinite(respirationRateRpm) && respirationRateRpm > 0;
+  // A zero asymmetry value without face landmarks means "not checked", not "normal".
+  const hasSymmetryCheck = mode === 'face' && telemetry.hasFacialLandmarks !== false;
 
   // 2. Stroke Asymmetry (FAST Protocol) Check
-  const hasSevereAsymmetry = safeAsymmetry >= 0.12 && mode === 'face';
-  const hasModerateAsymmetry = safeAsymmetry >= 0.08 && safeAsymmetry < 0.12 && mode === 'face';
+  const hasSevereAsymmetry = hasSymmetryCheck && safeAsymmetry >= 0.12;
+  const hasModerateAsymmetry = hasSymmetryCheck && safeAsymmetry >= 0.08 && safeAsymmetry < 0.12;
 
   const ctx = (patientContext || '').toLowerCase();
   const isPostExercise = ctx.includes('workout') || ctx.includes('exercise');
@@ -199,10 +153,14 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   // Construct structured guidance text
   const observations: string[] = [];
 
+  if (!hasSymmetryCheck) {
+    observations.push('Facial symmetry was not checked because no 3D face landmarks were detected.');
+  }
+
   if (hasSevereAsymmetry) {
     observations.push('Observable bilateral asymmetry was detected along the facial oral commissures (FAST screen alert).');
     actionableAdvice.push('Perform the FAST check: smile, raise both arms, and speak a simple sentence.');
-    actionableAdvice.push('If facial drooping or arm weakness is new or sudden, contact emergency medical services (911/112) promptly.');
+    actionableAdvice.push('If facial drooping or arm weakness is new or sudden, call your local emergency number now.');
   } else if (hasModerateAsymmetry) {
     observations.push('Mild facial asymmetry noted. This can be normal baseline expression or minor head angle.');
   }
@@ -257,14 +215,20 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
     }
   }
 
+  if (severityLevel === 'CRITICAL') {
+    // Always put the emergency instruction first for critical results.
+    actionableAdvice.unshift(EMERGENCY_ADVICE);
+  }
+
   if (actionableAdvice.length === 0) {
     actionableAdvice.push('Vitals are consistent with normal resting physiological baselines.');
     actionableAdvice.push('Save or share this snapshot to track longitudinal trends.');
   }
 
   const rrSummary = hasValidRr ? `${respirationRateRpm} RPM` : 'RR N/A';
-  const summaryText = `Telemetry complete: ${heartRateBpm} BPM, ${rrSummary}, Asymmetry Δ ${safeAsymmetry}.`;
-  const guidanceText = observations.join(' ');
+  const asymSummary = hasSymmetryCheck ? `Asymmetry Δ ${safeAsymmetry}` : 'Symmetry not checked';
+  const summaryText = `Telemetry complete: ${heartRateBpm} BPM, ${rrSummary}, ${asymSummary}.`;
+  const guidanceText = `${observations.join(' ')} ${MEDICAL_DISCLAIMER}`.trim();
 
   return {
     summaryText,
@@ -333,11 +297,17 @@ async function queryVercelCompanionProxy(
       ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
       : [];
 
+    const severityLevel = normalizeSeverity(parsed.severityLevel, offlineFloor);
+    const finalAdvice = advice.length > 0 ? advice : ['Rest comfortably.'];
+    if (severityLevel === 'CRITICAL' && !finalAdvice.includes(EMERGENCY_ADVICE)) {
+      finalAdvice.unshift(EMERGENCY_ADVICE);
+    }
+
     return {
       summaryText: parsed.summaryText.trim() || 'Vitals telemetry analyzed.',
       guidanceText: parsed.guidanceText.trim() || 'Telemetry processed.',
-      severityLevel: normalizeSeverity(parsed.severityLevel, offlineFloor),
-      actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
+      severityLevel,
+      actionableAdvice: finalAdvice,
       isOfflineFallback: false,
       generatedAt: typeof parsed.generatedAt === 'number' ? parsed.generatedAt : Date.now(),
     };
@@ -347,8 +317,8 @@ async function queryVercelCompanionProxy(
 }
 
 /**
- * Request online companion guidance via the Vercel `/api/companion` proxy (or configured
- * Node/test keys), gracefully falling back to deterministic offline analysis on error.
+ * Request online companion guidance via the Vercel `/api/companion` proxy,
+ * gracefully falling back to deterministic offline analysis on error.
  */
 export async function getTriageGuidance(input: TriageCompanionInput): Promise<TriageCompanionOutput> {
   const offlineGuidance = generateOfflineGuidance(input);
@@ -374,178 +344,8 @@ export async function getTriageGuidance(input: TriageCompanionInput): Promise<Tr
     // Fall through to optional direct Node/server keys or deterministic offline fallback
   }
 
-  const { geminiKey, openRouterKey } = getApiKeys();
-  if (!geminiKey && !openRouterKey) {
-    return offlineGuidance;
-  }
-
-  // 2. Prioritize OpenRouter then Gemini when keys exist in non-browser server environments
-  if (openRouterKey) {
-    try {
-      return await queryOpenRouterCompanion(input, openRouterKey, offlineGuidance.severityLevel);
-    } catch {
-      // If OpenRouter fails, attempt Gemini if key exists
-    }
-  }
-
-  if (geminiKey) {
-    try {
-      return await queryGeminiCompanion(input, geminiKey, offlineGuidance.severityLevel);
-    } catch {
-      // Fall through to offline guidance
-    }
-  }
-
+  // The proxy is the only online path. Never call AI providers directly from the client.
   return offlineGuidance;
-}
-
-/**
- * Query Google Gemini API with numerical vital signs telemetry (zero video frames transmitted).
- */
-async function queryGeminiCompanion(
-  input: TriageCompanionInput,
-  apiKey: string,
-  offlineFloor: TriageCompanionOutput['severityLevel']
-): Promise<TriageCompanionOutput> {
-  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent';
-  const safeTelemetry = buildSanitizedTelemetryPayload(input.telemetry);
-
-  const prompt = `You are TriageLens, a calm, reassuring, clinical triage AI assistant.
-Analyze these non-invasive vital signs collected client-side via optical telemetry:
-- Scan Mode: ${input.mode}
-- Heart Rate: ${safeTelemetry.heartRateBpm} BPM
-- Respiration Rate: ${safeTelemetry.respirationRateRpm} RPM
-- Facial Asymmetry Delta: ${safeTelemetry.strokeAsymmetryDelta} (normal < 0.05, alert >= 0.12)
-- HRV RMSSD: ${safeTelemetry.hrvRmssdMs ?? 'N/A'} ms
-- Vascular Tone / Crest Time: ${safeTelemetry.vascularTone ?? 'N/A'} (${safeTelemetry.crestTimeMs ?? 'N/A'} ms)
-- Cardiorespiratory Coherence: ${safeTelemetry.coherenceScore ?? 'N/A'}%
-- Signal Quality Index: ${safeTelemetry.sqiScore}
-${input.patientContext ? `- Patient Self-Reported Context: ${input.patientContext}` : ''}
-${input.baselineDelta ? `- Baseline HR delta: ${input.baselineDelta.deltaHeartRateBpm} BPM` : ''}
-
-Respond STRICTLY in valid JSON matching this schema:
-{
-  "summaryText": "short 1-sentence summary",
-  "guidanceText": "calm, non-alarmist explanation of vitals",
-  "severityLevel": "NORMAL" | "ELEVATED" | "CRITICAL" | "INVALID",
-  "actionableAdvice": ["step 1", "step 2"]
-}`;
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4000);
-
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Gemini request failed: ${response.status}`);
-    }
-
-    const json = await response.json();
-    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (typeof rawText !== 'string' || !rawText.trim()) throw new Error('Empty Gemini response');
-
-    const parsed = parseJsonResponse(rawText);
-    const advice = Array.isArray(parsed.actionableAdvice)
-      ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
-      : [];
-
-    return {
-      summaryText: typeof parsed.summaryText === 'string' && parsed.summaryText.trim()
-        ? parsed.summaryText
-        : 'Vitals telemetry analyzed.',
-      guidanceText: typeof parsed.guidanceText === 'string' && parsed.guidanceText.trim()
-        ? parsed.guidanceText
-        : 'All metrics analyzed successfully.',
-      severityLevel: normalizeSeverity(parsed.severityLevel, offlineFloor),
-      actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
-      isOfflineFallback: false,
-      generatedAt: Date.now(),
-    };
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-/**
- * Query OpenRouter API with strictly sanitized numerical vital signs telemetry.
- */
-async function queryOpenRouterCompanion(
-  input: TriageCompanionInput,
-  apiKey: string,
-  offlineFloor: TriageCompanionOutput['severityLevel']
-): Promise<TriageCompanionOutput> {
-  const endpoint = 'https://openrouter.ai/api/v1/chat/completions';
-
-  const systemPrompt = `You are TriageLens, a calm, non-alarmist clinical triage assistant. Provide objective, reassuring analysis in JSON with fields: summaryText, guidanceText, severityLevel ('NORMAL'|'ELEVATED'|'CRITICAL'|'INVALID'), actionableAdvice (array).`;
-  const userContent = JSON.stringify({
-    mode: input.mode,
-    telemetry: buildSanitizedTelemetryPayload(input.telemetry),
-    patientContext: input.patientContext,
-    baselineDelta: input.baselineDelta,
-  });
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4000);
-
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: 'openai/gpt-4o-mini',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.2,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`OpenRouter request failed: ${response.status}`);
-    }
-
-    const json = await response.json();
-    const content = json?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) throw new Error('Empty OpenRouter response');
-
-    const parsed = parseJsonResponse(content);
-    const advice = Array.isArray(parsed.actionableAdvice)
-      ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
-      : [];
-
-    return {
-      summaryText: typeof parsed.summaryText === 'string' && parsed.summaryText.trim()
-        ? parsed.summaryText
-        : 'Vitals telemetry analyzed.',
-      guidanceText: typeof parsed.guidanceText === 'string' && parsed.guidanceText.trim()
-        ? parsed.guidanceText
-        : 'Telemetry processed.',
-      severityLevel: normalizeSeverity(parsed.severityLevel, offlineFloor),
-      actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
-      isOfflineFallback: false,
-      generatedAt: Date.now(),
-    };
-  } finally {
-    clearTimeout(timeoutId);
-  }
 }
 
 /**

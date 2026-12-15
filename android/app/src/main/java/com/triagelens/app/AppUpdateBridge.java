@@ -20,9 +20,12 @@ import androidx.core.content.FileProvider;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
+import java.io.FileInputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 import org.json.JSONObject;
 
 /**
@@ -100,11 +103,11 @@ public class AppUpdateBridge {
                 ? pInfo.getLongVersionCode()
                 : pInfo.versionCode;
             JSONObject obj = new JSONObject();
-            obj.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.2.2");
+            obj.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.2.3");
             obj.put("versionCode", vCode);
             return obj.toString();
         } catch (Exception e) {
-            return "{\"versionName\":\"1.2.2\",\"versionCode\":8}";
+            return "{\"versionName\":\"1.2.3\",\"versionCode\":9}";
         }
     }
 
@@ -176,18 +179,46 @@ public class AppUpdateBridge {
 
     @JavascriptInterface
     public void downloadAndInstallApk(final String apkUrl) {
+        // Legacy entry point without a hash is refused for security.
+        dispatchJsEvent("onUpdateError", "Update blocked: security hash is missing");
+    }
+
+    @JavascriptInterface
+    public void downloadAndInstallApkWithHash(final String apkUrl, final String expectedSha256) {
         activity.runOnUiThread(() -> {
             try {
-                startDownloadAndInstall(apkUrl);
+                startDownloadAndInstall(apkUrl, expectedSha256);
             } catch (Exception e) {
                 dispatchJsEvent("onUpdateError", "Failed to start download: " + e.getMessage());
             }
         });
     }
 
-    private void startDownloadAndInstall(String apkUrl) {
+    private static String computeFileSha256(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        byte[] hash = digest.digest();
+        StringBuilder sb = new StringBuilder(hash.length * 2);
+        for (byte b : hash) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private void startDownloadAndInstall(String apkUrl, String expectedSha256) {
         if (apkUrl == null || (!apkUrl.startsWith("https://") && !apkUrl.startsWith("http://"))) {
             dispatchJsEvent("onUpdateError", "Invalid APK download URL");
+            return;
+        }
+        final String cleanHash = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase(Locale.US);
+        if (!cleanHash.matches("^[a-f0-9]{64}$")) {
+            dispatchJsEvent("onUpdateError", "Update blocked: security hash is missing or invalid");
             return;
         }
 
@@ -246,7 +277,7 @@ public class AppUpdateBridge {
                 if (id != downloadId) return;
 
                 clearActiveDownloadTracking();
-                handleDownloadCompleted(manager, downloadId, destinationFile);
+                handleDownloadCompleted(manager, downloadId, destinationFile, cleanHash);
             }
         };
 
@@ -272,7 +303,7 @@ public class AppUpdateBridge {
         mainHandler.postDelayed(activeTimeoutRunnable, DOWNLOAD_TIMEOUT_MS);
     }
 
-    private void handleDownloadCompleted(DownloadManager manager, long downloadId, File fallbackFile) {
+    private void handleDownloadCompleted(DownloadManager manager, long downloadId, File fallbackFile, String expectedSha256) {
         DownloadManager.Query query = new DownloadManager.Query();
         query.setFilterById(downloadId);
         Cursor cursor = null;
@@ -332,6 +363,20 @@ public class AppUpdateBridge {
                 "onUpdateError",
                 "Downloaded APK is incomplete or invalid (" + fileSize + " bytes)"
             );
+            return;
+        }
+
+        // Verify the downloaded file against the hash published in version.json before install.
+        try {
+            String actualHash = computeFileSha256(downloadedFile);
+            if (expectedSha256 == null || !actualHash.equalsIgnoreCase(expectedSha256)) {
+                downloadedFile.delete();
+                dispatchJsEvent("onUpdateError", "Update verification failed: file hash does not match the published manifest");
+                return;
+            }
+        } catch (Exception e) {
+            downloadedFile.delete();
+            dispatchJsEvent("onUpdateError", "Update verification failed: could not compute file hash");
             return;
         }
 

@@ -25,7 +25,10 @@
         window.location.protocol === 'capacitor:' ||
         window.location.protocol === 'ionic:'
       );
-      const isAndroidWebView = /Android/i.test(navigator.userAgent) && (/; wv\)/i.test(navigator.userAgent) || window.location.hostname === 'localhost');
+      const isLocalSecureHost =
+        window.location.hostname === 'localhost' &&
+        (window.location.protocol === 'https:' || window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:');
+      const isAndroidWebView = /Android/i.test(navigator.userAgent) && (/; wv\)/i.test(navigator.userAgent) || isLocalSecureHost);
       const isAppRoute =
         window.location.pathname === '/app' ||
         window.location.pathname.startsWith('/app/') ||
@@ -121,6 +124,10 @@
             <span class="trust-text">100% On-Device · Zero raw frames leave your silicon</span>
           </div>
         </div>
+
+        <p class="medical-disclaimer landing-disclaimer">
+          TriageLens is a screening and wellness tool. It is not a medical device and does not diagnose disease. Do not use it to decide about treatment. If you think you may have a medical emergency, call your local emergency number now.
+        </p>
       </div>
 
       <!-- 3D Scroll-Driven Optical Rig Showcase -->
@@ -135,7 +142,7 @@
 
           <div class="rig-3d-hud-chip right" aria-hidden="true">
             <span class="hud-dot blue"></span>
-            <span>99.83% ±3 BPM · 30 Hz</span>
+            <span>30 Hz · On-device DSP</span>
           </div>
 
           <div class="device-mockup primary-phone">
@@ -232,12 +239,12 @@
 
       <div class="aerium-stats-grid">
         <div class="stat-column">
-          <div class="stat-number">99.83%</div>
-          <div class="stat-desc">Heart rate within ±3 BPM across Fitzpatrick I–VI (MAE 0.22 BPM).</div>
+          <div class="stat-number">Screening only</div>
+          <div class="stat-desc">Not clinically validated. Accuracy is measured only on generated test signals, not on real people or real phones.</div>
         </div>
         <div class="stat-column">
-          <div class="stat-number">10,000+</div>
-          <div class="stat-desc">Physiological vectors &amp; 2D optical frames verified in CI.</div>
+          <div class="stat-number">Synthetic</div>
+          <div class="stat-desc">Tests use generated physiological vectors and synthetic camera frames. They are not patient recordings.</div>
         </div>
         <div class="stat-column">
           <div class="stat-number">30 Hz</div>
@@ -352,7 +359,8 @@
       <div class="footer-top-row">
         <div class="footer-brand-col">
           <div class="footer-logo">TRIAGELENS</div>
-          <p class="footer-tagline">Clinical optical telemetry engineered for everyday privacy.</p>
+          <p class="footer-tagline">Optical wellness telemetry engineered for everyday privacy.</p>
+          <p class="medical-disclaimer footer-disclaimer">Not a medical device. Screening and wellness use only. In an emergency, call your local emergency number.</p>
           <div class="footer-actions">
             <a href="/app" class="aerium-btn-glow">Launch Web Scanner</a>
             <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-btn-ghost small">Download Android APK</a>
@@ -549,6 +557,10 @@
             Clinical Report
           </button>
         </div>
+
+        <p class="medical-disclaimer scanner-disclaimer">
+          Screening only. Not a medical device and not for diagnosis. In an emergency, call your local emergency number.
+        </p>
       </section>
 
       <!-- TAB 2: MODE SWITCHER (Face rPPG vs Finger Capillary) -->
@@ -602,7 +614,7 @@
         <div class="tab-view-header row">
           <div>
             <h2 class="tab-view-title">History</h2>
-            <p class="tab-view-subtitle">Saved on-device scan records.</p>
+            <p class="tab-view-subtitle">Saved on this device for up to 180 days.</p>
           </div>
           <div class="history-header-actions">
             <button id="btn-export-history" class="pill-action-btn" type="button">Export</button>
@@ -650,7 +662,7 @@
             <div class="diag-row-title">App Updates</div>
             <div class="diag-kv-row">
               <span class="diag-k">Version</span>
-              <span id="update-current-version" class="diag-v">v1.2.2</span>
+              <span id="update-current-version" class="diag-v">v1.2.3</span>
             </div>
             <div class="diag-kv-row" id="update-permission-row">
               <span class="diag-k">Install Permission</span>
@@ -774,8 +786,14 @@
       <button type="button" class="ctx-chip" data-ctx="fever">Feverish</button>
     </div>
 
+    <div id="emergency-banner" class="emergency-banner" role="alert" style="display: none;"></div>
+
     <div id="companion-summary" class="drawer-summary-text"></div>
     <ul id="companion-advice-list" class="drawer-advice-list"></ul>
+
+    <p class="medical-disclaimer drawer-disclaimer">
+      This report is a screening guide only. It is not a medical diagnosis and not a medical device. If you feel very unwell, call your local emergency number now.
+    </p>
   </aside>
 
   <!-- In-App Update Liquid Glass Modal Dialog -->

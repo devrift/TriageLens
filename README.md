@@ -3,9 +3,13 @@
 > **Zero-Hardware, Offline-First Mobile Vital Sign Telemetry Engine**  
 > Runs 100% locally on device in mobile web runtimes (Android Chrome / iOS Safari PWA) via WebAssembly, WebGL, and digital signal processing (DSP).
 
+> **Not a medical device.** TriageLens is a screening and wellness tool only. It does not diagnose disease. Do not use it to decide about treatment. If you think you may have a medical emergency, call your local emergency number now.
+
+> **Accuracy is not clinically validated.** All tests and benchmarks use generated synthetic signals and frames. They do not prove accuracy on real people or real phones.
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 [![TypeScript: Strict](https://img.shields.io/badge/TypeScript-Strict-blue.svg)](tsconfig.json)
-[![Tests: 43 Passed](https://img.shields.io/badge/Tests-43%20Passed-brightgreen.svg)](src/core/__tests__)
+[![Tests: Synthetic Only](https://img.shields.io/badge/Tests-Synthetic%20Data%20Only-orange.svg)](src/core/__tests__)
 [![PWA: Offline Ready](https://img.shields.io/badge/PWA-Offline%20Ready-black.svg)](public/manifest.webmanifest)
 
 ---
@@ -33,11 +37,16 @@
    - Respiration rate extraction via low-frequency envelope spectral analysis ($0.15 - 0.50\text{ Hz}$ / $9 - 30\text{ RPM}$).
 
 5. **AI Clinical Triage Companion:**
-   - Offline clinical rule engine mapping vitals to severity levels (`NORMAL`, `ELEVATED`, `CRITICAL`, `INVALID`).
-   - Optional online Gemini or OpenRouter guidance (strictly transmits numerical telemetry, never raw camera frames).
+   - Offline rule engine mapping vitals to severity levels (`NORMAL`, `ELEVATED`, `CRITICAL`, `INVALID`). These cutoffs are screening heuristics, not clinical standards.
+   - Optional online Gemini or OpenRouter guidance through the server-side `/api/companion` function. API keys stay on the server and never enter the browser bundle. It transmits numerical telemetry only, never camera frames.
 
 6. **Local Session Persistence:**
-   - Stores scan history and baseline delta comparisons locally with automatic in-memory fallback.
+   - Stores scan history and baseline delta comparisons locally for up to 180 days, with automatic in-memory fallback.
+
+7. **Safety Limits:**
+   - A clear "not a medical device" notice on the landing page, scanner, report, and shared text.
+   - `CRITICAL` results show an emergency banner and put a call-emergency-services instruction first.
+   - Symmetry shows "Not checked" when no face landmarks were found, instead of 0 (normal).
 
 ---
 
@@ -63,12 +72,34 @@ npm run dev
 # Run strict type checking
 npm run typecheck
 
-# Run test suite (43 vitest unit & integration tests)
+# Run test suite (all tests use synthetic data)
 npm test
 
 # Build for production
 npm run build
 ```
+
+---
+
+## 🔑 Vercel Environment Variables (AI Companion)
+
+Set these in Vercel: Project → Settings → Environment Variables (Production and Preview).
+
+- `OPENROUTER_API_KEY` — optional. Used first if set.
+- `GEMINI_API_KEY` — optional. Used if OpenRouter is not set or fails.
+
+Do not add `VITE_` keys. Vite puts `VITE_` values into public browser code. If no key is set, the app uses offline rule-based guidance.
+
+The `/api/companion` function checks the `Origin` header (only the official site, Capacitor WebView origins, and localhost are allowed) and applies a basic per-IP rate limit of 20 requests per minute per instance.
+
+---
+
+## 📦 Release Checklist (Android APK)
+
+1. Build and sign the APK, then update `versionCode` / `version` in `android/app/build.gradle` and `package.json`.
+2. Compute the APK hash: `sha256sum triage-lens.apk` (or `Get-FileHash -Algorithm SHA256` in PowerShell).
+3. Put the 64-character lowercase hex hash in `sha256` in `public/version.json` and in the manifest served at `https://tagemeds.vercel.app/version.json`.
+4. The Android app refuses to install an in-app update if the hash is missing or does not match the downloaded file.
 
 ---
 
@@ -83,7 +114,8 @@ npm run build
 
 - **Zero External Backend for Signal Processing:** 100% of landmark tracking, ROI extraction, filtering, and stroke geometry executes locally on device CPU/GPU.
 - **Zero Video Transmission:** Pixels and camera streams never leave the client device.
-- **Secret Safety:** `.env*` files are strictly git-ignored.
+- **Secret Safety:** API keys are server-side only (Vercel environment variables). `.env*` files are strictly git-ignored.
+- **Local Health Data:** Scan history is stored on the device in plain browser storage for up to 180 days. It is not encrypted. History export asks for a second tap before it writes a file.
 
 ---
 

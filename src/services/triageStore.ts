@@ -14,6 +14,8 @@ import {
 
 export const TRIAGE_STORAGE_KEY = 'triagelens_sessions_v1';
 export const MAX_STORED_SESSIONS = 100;
+/** Saved scan records are kept on this device for 180 days, then ignored and dropped. */
+export const SESSION_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
 
 export interface BaselineStats {
   scanCount: number;
@@ -131,6 +133,7 @@ export function saveSession(
   const record: TriageSessionRecord = {
     id: generateSessionId(),
     timestamp,
+    savedAt: Date.now(),
     mode: input.mode,
     telemetry: input.telemetry,
     durationMs: input.durationMs ?? 15000,
@@ -183,6 +186,13 @@ export function listSessions(limit?: number): TriageSessionRecord[] {
       valid = merged.slice(0, MAX_STORED_SESSIONS);
     }
   }
+
+  // Drop records saved on this device longer than the retention period ago.
+  const now = Date.now();
+  valid = valid.filter((s) => {
+    if (typeof s.savedAt !== 'number' || !Number.isFinite(s.savedAt)) return true;
+    return now - s.savedAt <= SESSION_RETENTION_MS;
+  });
 
   return limit && limit > 0 ? valid.slice(0, limit) : valid;
 }

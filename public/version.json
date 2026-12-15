@@ -1,10 +1,11 @@
 {
-  "version": "1.2.2",
-  "versionCode": 8,
+  "version": "1.2.3",
+  "versionCode": 9,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
+  "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.2 Available",
+  "title": "TriageLens v1.2.3 Available",
   "releaseNotes": [
     "Added live facial landmark tracking overlay during Face rPPG scans",
     "Enabled secure server-side Vercel AI Companion triage proxy with zero client key exposure",

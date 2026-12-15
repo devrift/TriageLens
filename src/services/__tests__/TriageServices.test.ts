@@ -426,7 +426,6 @@ describe('Triage Services Test Suite', () => {
     });
 
     it('never transmits raw pixel buffers and enforces CRITICAL safety floor over LLM responses', async () => {
-      process.env.OPENROUTER_API_KEY = 'test-key-never-logged';
       let capturedBody = '';
       globalThis.fetch = vi.fn(async (_url: any, init: any) => {
         capturedBody = String(init?.body || '');
@@ -434,13 +433,10 @@ describe('Triage Services Test Suite', () => {
           ok: true,
           status: 200,
           json: async () => ({
-            choices: [
-              {
-                message: {
-                  content: '```json\n{"summaryText":"LLM summary","guidanceText":"Calm advice","severityLevel":"NORMAL","actionableAdvice":["Smile check"]}\n```',
-                },
-              },
-            ],
+            summaryText: 'LLM summary',
+            guidanceText: 'Calm advice',
+            severityLevel: 'NORMAL',
+            actionableAdvice: ['Smile check'],
           }),
         } as any;
       });
@@ -462,6 +458,43 @@ describe('Triage Services Test Suite', () => {
       expect(output.isOfflineFallback).toBe(false);
       // FAST severe asymmetry must NEVER be downgraded to NORMAL by an LLM
       expect(output.severityLevel).toBe('CRITICAL');
+      // Critical results always carry the emergency instruction first
+      expect(output.actionableAdvice[0]).toMatch(/emergency number/i);
+    });
+
+    it('never calls external AI providers directly from client code even when env keys exist', async () => {
+      process.env.OPENROUTER_API_KEY = 'test-key-should-not-be-used';
+      process.env.GEMINI_API_KEY = 'test-key-should-not-be-used';
+      const urls: string[] = [];
+      globalThis.fetch = vi.fn(async (url: any) => {
+        urls.push(String(url));
+        return { ok: false, status: 502, json: async () => ({ error: 'down' }) } as any;
+      });
+
+      const output = await getTriageGuidance({ mode: 'face', telemetry: sampleTelemetry });
+      expect(output.isOfflineFallback).toBe(true);
+      for (const u of urls) {
+        expect(u).not.toContain('openrouter.ai');
+        expect(u).not.toContain('generativelanguage.googleapis.com');
+      }
+    });
+
+    it('marks symmetry as not checked when no face landmarks were detected', () => {
+      const out = generateOfflineGuidance({
+        mode: 'face',
+        telemetry: { ...sampleTelemetry, strokeAsymmetryDelta: 0, hasFacialLandmarks: false },
+      });
+      expect(out.summaryText).toContain('Symmetry not checked');
+      expect(out.guidanceText).toContain('not checked');
+    });
+
+    it('adds emergency advice for CRITICAL results', () => {
+      const out = generateOfflineGuidance({
+        mode: 'face',
+        telemetry: { ...sampleTelemetry, heartRateBpm: 165 },
+      });
+      expect(out.severityLevel).toBe('CRITICAL');
+      expect(out.actionableAdvice[0]).toMatch(/emergency number/i);
     });
 
     it('short-circuits invalid low-SQI scans without calling external LLM APIs', async () => {
@@ -554,6 +587,11 @@ describe('Triage Services Test Suite', () => {
       const getRes = createRes();
       await companionHandler({ method: 'GET' }, getRes);
       expect(getRes.statusCode).toBe(405);
+
+      // 403 on unknown browser origin
+      const badOriginRes = createRes();
+      await companionHandler({ method: 'POST', headers: { origin: 'https://evil.example.com' }, body: {} }, badOriginRes);
+      expect(badOriginRes.statusCode).toBe(403);
 
       // 200 { unconfigured: true } when no env keys
       delete process.env.OPENROUTER_API_KEY;

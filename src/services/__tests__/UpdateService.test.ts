@@ -19,8 +19,8 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('correctly reports installed version fallback when native bridge is absent', () => {
     const info = UpdateService.getInstalledVersionInfo();
-    expect(info.versionName).toBe('1.2.2');
-    expect(info.versionCode).toBe(8);
+    expect(info.versionName).toBe('1.2.3');
+    expect(info.versionCode).toBe(9);
   });
 
   it('canRequestPackageInstalls defaults to true on web/browser environments', () => {
@@ -35,7 +35,7 @@ describe('UpdateService: In-App Update Engine', () => {
         canRequestPackageInstalls: vi.fn(() => false),
         openUnknownSourcesSettings: vi.fn(),
         getAppVersionInfo: vi.fn(() => JSON.stringify({ versionName: '1.0.0', versionCode: 1 })),
-        downloadAndInstallApk: vi.fn(),
+        downloadAndInstallApkWithHash: vi.fn(),
       },
     };
 
@@ -49,9 +49,18 @@ describe('UpdateService: In-App Update Engine', () => {
     UpdateService.openUnknownSourcesSettings();
     expect((window as any).AndroidAppUpdater.openUnknownSourcesSettings).toHaveBeenCalledTimes(1);
 
-    UpdateService.startUpdate('/triage-lens.apk');
-    expect((window as any).AndroidAppUpdater.downloadAndInstallApk).toHaveBeenCalledWith(
-      'https://tagemeds.vercel.app/triage-lens.apk'
+    // Missing hash blocks the in-app native install
+    const blocked = UpdateService.startUpdate('/triage-lens.apk');
+    expect(blocked).toBe(false);
+    expect((window as any).AndroidAppUpdater.downloadAndInstallApkWithHash).not.toHaveBeenCalled();
+
+    // Valid hash starts the verified download
+    const hash = 'a'.repeat(64);
+    const started = UpdateService.startUpdate('/triage-lens.apk', hash);
+    expect(started).toBe(true);
+    expect((window as any).AndroidAppUpdater.downloadAndInstallApkWithHash).toHaveBeenCalledWith(
+      'https://tagemeds.vercel.app/triage-lens.apk',
+      hash
     );
   });
 

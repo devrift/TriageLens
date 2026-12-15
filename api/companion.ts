@@ -22,6 +22,52 @@ const VALID_SEVERITIES: ReadonlyArray<SeverityLevel> = [
   'INVALID',
 ];
 
+const EMERGENCY_ADVICE =
+  'This reading is marked critical. Call your local emergency number now (for example 911 in the US, 112 in the EU, or 999 in the UK). Do not use this app to decide about treatment.';
+
+// Only the official web origin, Capacitor WebView origins, and local dev may call this API.
+function isAllowedOrigin(origin: string): boolean {
+  if (origin === 'https://tagemeds.vercel.app' || origin === 'https://www.tagemeds.vercel.app') {
+    return true;
+  }
+  // Capacitor Android / iOS WebView origins
+  if (origin === 'https://localhost' || origin === 'http://localhost' || origin === 'capacitor://localhost' || origin === 'ionic://localhost') {
+    return true;
+  }
+  // Local dev servers with any port
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+}
+
+// Best-effort in-memory rate limit per client IP.
+// Serverless instances can restart or scale, so treat this as a first layer of defense.
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 20;
+const rateLimitStore = new Map<string, number[]>();
+
+function getClientIp(req: any): string {
+  const forwarded = req?.headers?.['x-forwarded-for'];
+  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.split(',')[0].trim();
+  }
+  return req?.socket?.remoteAddress || 'unknown';
+}
+
+function isRateLimited(ip: string, now: number = Date.now()): boolean {
+  const hits = (rateLimitStore.get(ip) || []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (hits.length >= RATE_LIMIT_MAX_REQUESTS) {
+    rateLimitStore.set(ip, hits);
+    return true;
+  }
+  hits.push(now);
+  rateLimitStore.set(ip, hits);
+  // Keep the map small on a long-lived instance
+  if (rateLimitStore.size > 5000) {
+    rateLimitStore.clear();
+  }
+  return false;
+}
+
 function sanitizeKey(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -29,8 +75,11 @@ function sanitizeKey(value: unknown): string | undefined {
   return trimmed;
 }
 
-function setCorsHeaders(res: any): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+function setCorsHeaders(res: any, origin?: string): void {
+  if (origin && isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.setHeader('Cache-Control', 'no-store, max-age=0');
@@ -129,20 +178,50 @@ function parseLlmJson(rawText: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+const MAX_REQUEST_BYTES = 16 * 1024;
+
 async function readRequestBody(req: any): Promise<CompanionRequestBody> {
   if (req.body && typeof req.body === 'object') {
+    const size = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
+    if (size > MAX_REQUEST_BYTES) {
+      throw new Error('Request body too large');
+    }
     return req.body as CompanionRequestBody;
   }
   if (typeof req.body === 'string' && req.body.trim()) {
+    if (Buffer.byteLength(req.body, 'utf8') > MAX_REQUEST_BYTES) {
+      throw new Error('Request body too large');
+    }
     return JSON.parse(req.body) as CompanionRequestBody;
   }
 
   const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.length;
+    if (totalBytes > MAX_REQUEST_BYTES) {
+      throw new Error('Request body too large');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   return raw ? (JSON.parse(raw) as CompanionRequestBody) : {};
+}
+
+function sanitizeBaselineDelta(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const b = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  return {
+    deltaHeartRateBpm: num(b.deltaHeartRateBpm),
+    deltaRespirationRateRpm: num(b.deltaRespirationRateRpm),
+    deltaStrokeAsymmetry: num(b.deltaStrokeAsymmetry),
+    timeSinceBaselineMs: num(b.timeSinceBaselineMs),
+    hasElevatedHeartRate: Boolean(b.hasElevatedHeartRate),
+    hasElevatedRespiration: Boolean(b.hasElevatedRespiration),
+    hasAsymmetryAlert: Boolean(b.hasAsymmetryAlert),
+  };
 }
 
 async function callOpenRouter(
@@ -284,7 +363,15 @@ Respond STRICTLY in valid JSON matching this schema:
 }
 
 export default async function handler(req: any, res: any): Promise<void> {
-  setCorsHeaders(res);
+  const originHeader = req?.headers?.origin;
+  const origin = typeof originHeader === 'string' && originHeader.trim() ? originHeader.trim() : undefined;
+  setCorsHeaders(res, origin);
+
+  // Reject browser calls from unknown websites (requests without Origin, such as server or native calls, are allowed).
+  if (origin && !isAllowedOrigin(origin)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
 
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -293,6 +380,12 @@ export default async function handler(req: any, res: any): Promise<void> {
 
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+
+  if (isRateLimited(getClientIp(req))) {
+    res.setHeader('Retry-After', '60');
+    res.status(429).json({ error: 'Too many requests' });
     return;
   }
 
@@ -306,8 +399,9 @@ export default async function handler(req: any, res: any): Promise<void> {
   let body: CompanionRequestBody;
   try {
     body = await readRequestBody(req);
-  } catch {
-    res.status(400).json({ error: 'Invalid JSON request body' });
+  } catch (err: any) {
+    const tooLarge = err instanceof Error && err.message === 'Request body too large';
+    res.status(tooLarge ? 413 : 400).json({ error: tooLarge ? 'Request body too large' : 'Invalid JSON request body' });
     return;
   }
 
@@ -340,17 +434,23 @@ export default async function handler(req: any, res: any): Promise<void> {
   const sanitizedPayload = {
     mode,
     telemetry: safeTelemetry,
-    baselineDelta:
-      body.baselineDelta && typeof body.baselineDelta === 'object' && !Array.isArray(body.baselineDelta)
-        ? body.baselineDelta
-        : undefined,
+    baselineDelta: sanitizeBaselineDelta(body.baselineDelta),
     patientContext,
+  };
+
+  const addEmergencyAdviceIfNeeded = (result: any): any => {
+    if (result && result.severityLevel === 'CRITICAL' && Array.isArray(result.actionableAdvice)) {
+      if (!result.actionableAdvice.includes(EMERGENCY_ADVICE)) {
+        result.actionableAdvice.unshift(EMERGENCY_ADVICE);
+      }
+    }
+    return result;
   };
 
   if (openRouterKey) {
     try {
       const result = await callOpenRouter(sanitizedPayload, openRouterKey, floor);
-      res.status(200).json(result);
+      res.status(200).json(addEmergencyAdviceIfNeeded(result));
       return;
     } catch {
       // Fall through to Gemini if configured
@@ -360,7 +460,7 @@ export default async function handler(req: any, res: any): Promise<void> {
   if (geminiKey) {
     try {
       const result = await callGemini(sanitizedPayload, geminiKey, floor);
-      res.status(200).json(result);
+      res.status(200).json(addEmergencyAdviceIfNeeded(result));
       return;
     } catch {
       // Fall through
