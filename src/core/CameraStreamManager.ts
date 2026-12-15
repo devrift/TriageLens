@@ -158,6 +158,7 @@ export class CameraStreamManager {
 
       if (attemptTorch) {
         await this.applyTorchSafely(videoTrack);
+        await this.applyFingerExposureControl(videoTrack, 0.2);
       }
 
       this.currentStream = stream;
@@ -274,6 +275,40 @@ export class CameraStreamManager {
     const track = this.currentStream.getVideoTracks()[0];
     if (!track) return false;
     return this.applyTorchSafely(track, enable);
+  }
+
+  /**
+   * Lower camera exposure compensation in Finger PPG mode so the rear LED flash
+   * does not overexpose tissue into pure clipped white (255, 255, 255).
+   */
+  public async applyFingerExposureControl(videoTrack: MediaStreamTrack, evNormalized: number = 0.2): Promise<boolean> {
+    if (!videoTrack || typeof videoTrack.getCapabilities !== 'function' || typeof videoTrack.applyConstraints !== 'function') {
+      return false;
+    }
+
+    try {
+      const caps = videoTrack.getCapabilities() as any;
+      if (caps && caps.exposureCompensation && typeof caps.exposureCompensation.min === 'number') {
+        const min = caps.exposureCompensation.min;
+        const max = typeof caps.exposureCompensation.max === 'number' ? caps.exposureCompensation.max : 0;
+        const targetEv = min + (max - min) * Math.max(0, Math.min(0.45, evNormalized));
+        const clampedEv = Math.min(0, targetEv);
+        await videoTrack.applyConstraints({
+          advanced: [{ exposureCompensation: clampedEv } as any],
+        });
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  public async reduceExposureForWhiteout(): Promise<boolean> {
+    if (!this.currentStream) return false;
+    const track = this.currentStream.getVideoTracks()[0];
+    if (!track) return false;
+    return this.applyFingerExposureControl(track, 0.0);
   }
 
   /**

@@ -1,13 +1,13 @@
 {
-  "version": "1.1.1",
-  "versionCode": 4,
-  "releaseDate": "2026-12-13",
+  "version": "1.1.2",
+  "versionCode": 5,
+  "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.1.1 Available",
+  "title": "TriageLens v1.1.2 Available",
   "releaseNotes": [
-    "Fixed camera startup stall on Android WebView and FaceMesh warmup deadlock",
-    "Added automatic fallback constraints and hardware permission synchronization",
-    "Improved diagnostic prompt priority and low-light compensation"
+    "Fixed idle camera grey play placeholder with sleek dark optical aperture",
+    "Added negative-EV flash control & unsaturated crimson ring masking for finger PPG white-out",
+    "Improved dim-light/budget face detection and eliminated false INVALID post-scan ratings"
   ]
 }

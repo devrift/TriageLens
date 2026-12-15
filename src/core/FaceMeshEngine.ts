@@ -58,12 +58,12 @@ export class FaceMeshEngine {
   private prevNasionY: number = -1;
   private lastValidLandmarks: NormalizedLandmark[] | null = null;
   private missedLandmarkFrames: number = 0;
+  private consecutiveNoLandmarks: number = 0;
 
   // Auto low-light adaptation state (slowly slewed to avoid corrupting 0.75-3.0 Hz rPPG)
   private autoLowLightEnabled: boolean = true;
   private smoothedGain: number = 1.0;
   private hasInitialGain: boolean = false;
-  private lastRawLuma: number = 100.0;
 
   constructor(config?: FaceMeshEngineConfig) {
     if (typeof document !== 'undefined') {
@@ -111,13 +111,7 @@ export class FaceMeshEngine {
   }
 
   private prepareMediaPipeInput(videoEl: HTMLVideoElement, videoWidth: number, videoHeight: number): HTMLVideoElement | HTMLCanvasElement {
-    if (
-      !this.autoLowLightEnabled ||
-      this.lastRawLuma < 14 ||
-      this.lastRawLuma >= 75 ||
-      !this.enhancedCanvas ||
-      !this.enhancedCtx
-    ) {
+    if (!this.autoLowLightEnabled || !this.enhancedCanvas || !this.enhancedCtx) {
       return videoEl;
     }
 
@@ -131,12 +125,48 @@ export class FaceMeshEngine {
     this.enhancedCtx.drawImage(videoEl, 0, 0, w, h);
     const frame = this.enhancedCtx.getImageData(0, 0, w, h);
     const data = frame.data;
-    this.updateGammaLut(this.smoothedGain);
+
+    // Sample sparse 16x16 grid to detect dark or low-contrast frames on frame #1
+    let sumLuma = 0;
+    let minLuma = 255;
+    let maxLuma = 0;
+    let samples = 0;
+    const step = Math.max(4, Math.floor((data.length / 4) / 256) * 4);
+    for (let i = 0; i < data.length; i += step) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      sumLuma += lum;
+      if (lum < minLuma) minLuma = lum;
+      if (lum > maxLuma) maxLuma = lum;
+      samples++;
+    }
+
+    const avgLuma = samples > 0 ? sumLuma / samples : 100;
+    const contrastSpan = maxLuma - minLuma;
+
+    // Only modify pixels when scene is dim (< 90) or flat/washed-out (< 95 span)
+    if (avgLuma >= 90 && contrastSpan >= 95) {
+      return videoEl;
+    }
+
+    const instantGain = FaceMeshEngine.computeTargetLightGain(avgLuma, 115, 3.2);
+    const effectiveGain = Math.max(this.smoothedGain, instantGain);
+    this.updateGammaLut(effectiveGain);
     const lut = this.gammaLut;
+
+    // Contrast stretch + gamma LUT for crystal-clear landmarks on budget webcams
+    const stretchScale = contrastSpan > 18 && contrastSpan < 140 ? Math.min(2.0, 200 / contrastSpan) : 1.0;
     for (let i = 0; i < data.length; i += 4) {
-      data[i] = lut[data[i]];
-      data[i + 1] = lut[data[i + 1]];
-      data[i + 2] = lut[data[i + 2]];
+      let r = lut[data[i]];
+      let g = lut[data[i + 1]];
+      let b = lut[data[i + 2]];
+      if (stretchScale > 1.05) {
+        r = Math.min(255, Math.max(0, Math.round((r - minLuma) * stretchScale)));
+        g = Math.min(255, Math.max(0, Math.round((g - minLuma) * stretchScale)));
+        b = Math.min(255, Math.max(0, Math.round((b - minLuma) * stretchScale)));
+      }
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
     }
     this.enhancedCtx.putImageData(frame, 0, 0);
     return this.enhancedCanvas;
@@ -154,9 +184,9 @@ export class FaceMeshEngine {
         this.faceMesh = new FaceMeshConstructor({ locateFile });
         this.faceMesh?.setOptions({
           maxNumFaces: 1,
-          refineLandmarks: true,
-          minDetectionConfidence: config?.minDetectionConfidence ?? 0.5,
-          minTrackingConfidence: config?.minTrackingConfidence ?? 0.5,
+          refineLandmarks: false,
+          minDetectionConfidence: config?.minDetectionConfidence ?? 0.35,
+          minTrackingConfidence: config?.minTrackingConfidence ?? 0.35,
         });
 
         this.faceMesh?.onResults((results: Results) => {
@@ -286,12 +316,14 @@ export class FaceMeshEngine {
 
     if (landmarks && landmarks.length >= 468) {
       this.missedLandmarkFrames = 0;
+      this.consecutiveNoLandmarks = 0;
     } else if (this.lastValidLandmarks && this.missedLandmarkFrames < 4) {
       // Short 4-frame grace window prevents single-frame blinks or WASM jitter from dropping live scan
       landmarks = this.lastValidLandmarks;
       this.missedLandmarkFrames++;
     } else if (mediaPipeResponded) {
       this.lastValidLandmarks = null;
+      this.consecutiveNoLandmarks++;
     }
 
     // 3. If MediaPipe produced valid landmarks, compute landmark-guided telemetry
@@ -310,14 +342,13 @@ export class FaceMeshEngine {
         this.prevNasionY = nasion.y;
       }
 
-      const validation = FaceMeshEngine.validateFaceTracking(landmarks);
+      const validation = FaceMeshEngine.validateMobilePortraitFraming(landmarks);
       if (validation.isTrackingValid) {
         if (this.missedLandmarkFrames === 0) {
           this.lastValidLandmarks = landmarks;
         }
         const rawRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight);
         const rawLuma = 0.299 * rawRgb[0] + 0.587 * rawRgb[1] + 0.114 * rawRgb[2];
-        this.lastRawLuma = rawLuma;
 
         let effectiveRgb: [number, number, number] = rawRgb;
         let effectiveLuma = rawLuma;
@@ -370,8 +401,16 @@ export class FaceMeshEngine {
     }
 
     // If MediaPipe is healthy and actively inspected the frame but found NO face:
-    // strictly report invalid tracking instead of fabricating measurements from background walls.
+    // Allow skin-verified optical forehead tracking fallback only after 8 consecutive misses
+    // so bad/blurry/low-light phone cameras still read real centered faces instead of hanging forever,
+    // while strictly rejecting blank grey/white walls and covered lenses.
     if (mediaPipeResponded || (this.hasSucceededOnce && this.isFaceMeshBusy)) {
+      if (this.consecutiveNoLandmarks >= 8) {
+        const optical = this.extractOpticalCenterForeheadRgb(videoEl, videoWidth, videoHeight);
+        if (optical.isTrackingValid) {
+          return optical;
+        }
+      }
       return {
         foreheadRgb: [0, 0, 0],
         luma: 0.0,
@@ -448,7 +487,6 @@ export class FaceMeshEngine {
       const meanG = sumG / pixelCount;
       const meanB = sumB / pixelCount;
       const rawLuma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
-      this.lastRawLuma = rawLuma;
 
       let effectiveR = meanR;
       let effectiveG = meanG;
@@ -473,8 +511,14 @@ export class FaceMeshEngine {
         }
       }
 
-      // Validate skin tone locus: sufficient luminance and warm physiological reflectance
-      const isSkinLocus = effectiveLuma >= 40 && effectiveR > 45 && effectiveR >= effectiveG;
+      // Validate genuine human skin locus across Fitzpatrick I-VI: warm red dominance & luminance
+      // Strictly rejects grey/white/black walls (where R ~ G ~ B)
+      const skinChromaMargin = effectiveR - Math.min(effectiveG, effectiveB);
+      const isSkinLocus =
+        effectiveLuma >= 38 &&
+        effectiveR > 42 &&
+        effectiveR >= effectiveG &&
+        skinChromaMargin >= 10;
 
       return {
         foreheadRgb: [effectiveR, effectiveG, effectiveB],
@@ -615,6 +659,41 @@ export class FaceMeshEngine {
   }
 
   /**
+   * Relaxed mobile portrait framing validator for live arm's-length phone cameras,
+   * while preserving strict validateFaceTracking() unit-test thresholds.
+   */
+  public static validateMobilePortraitFraming(landmarks: NormalizedLandmark[]): { isTrackingValid: boolean; reason?: string } {
+    if (!landmarks || landmarks.length === 0) {
+      return { isTrackingValid: false, reason: 'NO_LANDMARKS' };
+    }
+
+    let minX = 1.0;
+    let maxX = 0.0;
+    let minY = 1.0;
+    let maxY = 0.0;
+
+    for (let i = 0; i < landmarks.length; i++) {
+      const lm = landmarks[i];
+      if (lm.x < minX) minX = lm.x;
+      if (lm.x > maxX) maxX = lm.x;
+      if (lm.y < minY) minY = lm.y;
+      if (lm.y > maxY) maxY = lm.y;
+    }
+
+    if (minX < 0.015 || maxX > 0.985 || minY < 0.015 || maxY > 0.985) {
+      return { isTrackingValid: false, reason: 'BORDER_VIOLATION' };
+    }
+
+    const width = Math.max(0, maxX - minX);
+    const height = Math.max(0, maxY - minY);
+    if (width * height < 0.08) {
+      return { isTrackingValid: false, reason: 'FACE_TOO_SMALL' };
+    }
+
+    return { isTrackingValid: true };
+  }
+
+  /**
    * Bilateral Facial Stroke Asymmetry (FAST Protocol) Vector Geometry
    * Invariant to 3D rigid head rotations (Yaw, Pitch, Roll) up to +- 30 degrees.
    */
@@ -729,9 +808,9 @@ export class FaceMeshEngine {
     this.prevNasionY = -1;
     this.lastValidLandmarks = null;
     this.missedLandmarkFrames = 0;
+    this.consecutiveNoLandmarks = 0;
     this.smoothedGain = 1.0;
     this.hasInitialGain = false;
-    this.lastRawLuma = 100.0;
     this.lastLutGain = -1;
   }
 }

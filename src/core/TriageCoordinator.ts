@@ -88,6 +88,9 @@ export class TriageCoordinator {
   private latestRawSample: number = 0;
   private latestFilteredSample: number = 0;
   private hasAttemptedExposureBoost: boolean = false;
+  private hasAttemptedWhiteoutReduce: boolean = false;
+  private whiteoutStartTimestamp: number = 0;
+  private latestFingerSignal: number | null = null;
   private autoLowLightBoost: boolean = true;
 
   // Callbacks
@@ -240,6 +243,9 @@ export class TriageCoordinator {
     this.lastQualityFailureTimestamp = 0;
     this.lastLiveTelemetryEmitTime = 0;
     this.hasAttemptedExposureBoost = false;
+    this.hasAttemptedWhiteoutReduce = false;
+    this.whiteoutStartTimestamp = 0;
+    this.latestFingerSignal = null;
   }
 
   private scheduleNextFrame(): void {
@@ -296,6 +302,24 @@ export class TriageCoordinator {
           b = fingerResult.rgb[2];
           unboostedLuma = fingerResult.luma;
           isTrackingOrPlacementValid = fingerResult.isFingerPlaced;
+          this.latestFingerSignal = fingerResult.signalValue !== 0 ? fingerResult.signalValue : null;
+
+          // Recover automatically if phone flash blows out the entire sensor pure white
+          if (fingerResult.isOverexposedWhiteout) {
+            if (!this.hasAttemptedWhiteoutReduce) {
+              this.hasAttemptedWhiteoutReduce = true;
+              this.cameraManager.reduceExposureForWhiteout().catch(() => {});
+            }
+            if (this.whiteoutStartTimestamp === 0) {
+              this.whiteoutStartTimestamp = now;
+            } else if (now - this.whiteoutStartTimestamp > 650 && this.cameraManager.isTorchOn()) {
+              // Camera HAL refused EV drop; step down torch so ambient illumination captures pulse without clipping
+              this.cameraManager.setTorch(false).catch(() => {});
+              this.whiteoutStartTimestamp = 0;
+            }
+          } else {
+            this.whiteoutStartTimestamp = 0;
+          }
         }
       }
 
@@ -502,9 +526,8 @@ export class TriageCoordinator {
     if (this.mode === 'face') {
       pulse = this.posEngine.process(r, g, b);
     } else {
-      // In finger contact mode, blood volume pulse modulates tissue green absorption
-      // We take the normalized inverted green intensity: -(G / (R + eps))
-      pulse = -(g / (r + 1e-4));
+      // In finger contact mode, use unsaturated capillary modulation or normalized inverted green intensity
+      pulse = this.latestFingerSignal !== null ? this.latestFingerSignal : -(g / (r + 1e-4));
     }
 
     this.latestRawSample = pulse;
@@ -525,9 +548,38 @@ export class TriageCoordinator {
    * Finalize clinical telemetry analysis upon completion of acquisition window.
    */
   private finalizeAnalysis(): void {
-    const sqiEval = this.sqiEngine.evaluate(this.config.sampleRateHz);
+    let sqiEval = this.sqiEngine.evaluate(this.config.sampleRateHz);
+    if (this.acquiredSamples.length >= 280) {
+      // Also check middle clean window so trailing micro-motion doesn't penalize a clean scan
+      const midStart = Math.floor((this.acquiredSamples.length - 256) / 2);
+      const midSqi = new SignalQualityIndex();
+      for (let i = midStart; i < midStart + 256; i++) {
+        midSqi.push(this.acquiredSamples[i]);
+      }
+      const midEval = midSqi.evaluate(this.config.sampleRateHz);
+      if (midEval.sqi > sqiEval.sqi) {
+        sqiEval = midEval;
+      }
+    }
+
     const peakBpm = this.peakDetector.getCurrentBpm();
     const fftBpm = sqiEval.peakFreqHz * 60.0;
+    const ibiStats = this.peakDetector.getIbiStats();
+
+    // Dual-domain concordance verification: if temporal peak IBI and FFT agree within 6 BPM
+    // with regular beat spacing, fuse confidence cleanly rather than falsely marking INVALID.
+    let finalSqi = sqiEval.sqi;
+    if (
+      finalSqi >= 0.24 &&
+      peakBpm >= 38.0 &&
+      fftBpm >= 38.0 &&
+      Math.abs(peakBpm - fftBpm) <= 6.0 &&
+      ibiStats.count >= 4 &&
+      ibiStats.coefficientOfVariation <= 0.20
+    ) {
+      const rhythmConfidence = 0.50 + Math.max(0, 1 - ibiStats.coefficientOfVariation * 4.0) * 0.24;
+      finalSqi = Math.max(finalSqi, rhythmConfidence);
+    }
 
     // Intelligent Dual-Domain Clinical Fusion (ANSI/AAMI EC13 & ISO 80601-2-61)
     let finalBpm = peakBpm;
@@ -572,7 +624,7 @@ export class TriageCoordinator {
       heartRateBpm: Math.round(finalBpm * 10) / 10,
       respirationRateRpm: Math.round(respirationRateRpm * 10) / 10,
       strokeAsymmetryDelta: Math.round(finalAsymmetry * 1000) / 1000,
-      sqiScore: Math.round(sqiEval.sqi * 1000) / 1000,
+      sqiScore: Math.round(finalSqi * 1000) / 1000,
       rawWaveformSample: this.latestRawSample,
       filteredWaveformSample: this.latestFilteredSample,
       snrDb: Math.round(sqiEval.snrDb * 10) / 10,

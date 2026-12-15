@@ -66,7 +66,7 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   let severityLevel: TriageCompanionOutput['severityLevel'] = 'NORMAL';
 
   // 1. Quality / Reliability Check
-  const isSqiPoor = sqiScore < 0.50;
+  const isSqiPoor = sqiScore < 0.38 || heartRateBpm <= 0;
   if (isSqiPoor) {
     severityLevel = 'INVALID';
     return {

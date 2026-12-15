@@ -917,10 +917,10 @@ export class SignalQualityIndex {
         pTotal += p;
       }
 
-      // Fundamental band [f_cardiac - 0.2 Hz, f_cardiac + 0.2 Hz]
-      const inFundamental = Math.abs(freq - fCardiac) <= 0.2;
-      // First harmonic band [2 * f_cardiac - 0.2 Hz, 2 * f_cardiac + 0.2 Hz]
-      const inHarmonic = Math.abs(freq - fHarmonic) <= 0.2;
+      // Fundamental band [f_cardiac - 0.28 Hz, f_cardiac + 0.28 Hz] (captures natural HRV spread)
+      const inFundamental = Math.abs(freq - fCardiac) <= 0.28;
+      // First harmonic band [2 * f_cardiac - 0.28 Hz, 2 * f_cardiac + 0.28 Hz]
+      const inHarmonic = Math.abs(freq - fHarmonic) <= 0.28;
 
       if (inFundamental || inHarmonic) {
         pSignal += p;

@@ -324,6 +324,55 @@ describe('Engine Integration & Subsystem Tests', () => {
       // Well-lit daytime (luma >= 85) -> neutral 1.0x gain
       expect(FaceMeshEngine.computeTargetLightGain(120)).toBe(1.0);
     });
+
+    it('accepts arm-length portrait phone framing in validateMobilePortraitFraming while rejecting extreme edge clipping', () => {
+      const portraitFace: any[] = [];
+      for (let i = 0; i < 468; i++) {
+        const frac = i / 468;
+        portraitFace.push({
+          x: 0.34 + frac * 0.32, // width 0.32
+          y: 0.03 + frac * 0.35, // height 0.35 => area = 0.112 (>= 0.08), margin 0.03 (>= 0.015)
+          z: 0.0,
+        });
+      }
+      expect(FaceMeshEngine.validateMobilePortraitFraming(portraitFace).isTrackingValid).toBe(true);
+
+      const clippedFace = portraitFace.map((p, idx) => (idx === 0 ? { x: 0.005, y: 0.2, z: 0 } : p));
+      expect(FaceMeshEngine.validateMobilePortraitFraming(clippedFace).isTrackingValid).toBe(false);
+    });
+
+    it('isolates unsaturated crimson ring pixels in FingerEngine when LED flash creates a center white glare hotspot', () => {
+      const engine = new FingerEngine();
+      const pixelData = new Uint8ClampedArray(32 * 32 * 4);
+      for (let i = 0; i < 32 * 32; i++) {
+        const off = i * 4;
+        if (i < 512) {
+          // Half the sensor clipped bright white by rear LED hotspot
+          pixelData[off] = 255;
+          pixelData[off + 1] = 242;
+          pixelData[off + 2] = 238;
+          pixelData[off + 3] = 255;
+        } else {
+          // Outer crimson capillary tissue ring around glare
+          pixelData[off] = 212;
+          pixelData[off + 1] = 78;
+          pixelData[off + 2] = 48;
+          pixelData[off + 3] = 255;
+        }
+      }
+
+      (engine as any).offscreenCanvas = { width: 32, height: 32 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: pixelData }),
+      };
+
+      const res = engine.sampleFingerFrame({ videoWidth: 320, videoHeight: 240 } as any);
+      expect(res.isFingerPlaced).toBe(true);
+      expect(res.isOverexposedWhiteout).toBe(false);
+      expect(res.rgb[0]).toBeGreaterThan(200);
+      expect(res.rgb[1]).toBeLessThan(95);
+    });
   });
 
   describe('HRV & Rhythm Real Calculation', () => {

@@ -134,6 +134,7 @@ export interface FingerSampleResult {
   luma: number;
   timestamp: number;
   isPlacementValid?: boolean;
+  isOverexposedWhiteout?: boolean;
 }
 
 export interface NormalizedLandmark {

@@ -298,6 +298,7 @@ class TriageAppUI {
       this.btnToggleAutoLight.textContent = this.isAutoLightEnabled ? 'On' : 'Off';
       if (!this.isAutoLightEnabled) {
         this.cameraPillFrame.classList.remove('low-light-fill');
+        document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
       }
     });
 
@@ -513,6 +514,7 @@ class TriageAppUI {
     this.btnPrimaryScan.textContent = 'Initiate Scan';
     this.btnPrimaryScan.classList.remove('scanning');
     this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
+    document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
   }
 
   private setCalibratingDisplay(): void {
@@ -599,6 +601,7 @@ class TriageAppUI {
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
         this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
+        document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
         this.pulseIconEl?.classList.remove('heart-pulse');
         this.hasActiveSignalSamples = false;
         break;
@@ -609,6 +612,7 @@ class TriageAppUI {
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
         this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
+        document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
         this.resetMetricsOnlyToNA();
         this.hasActiveSignalSamples = false;
         this.waveformPoints.length = 0;
@@ -646,6 +650,7 @@ class TriageAppUI {
       (Boolean(diag.lowLightBoostActive) ||
         (diag.rawLuma !== undefined && diag.rawLuma >= 12 && diag.rawLuma < 65));
     this.cameraPillFrame.classList.toggle('low-light-fill', shouldGlowFill);
+    document.getElementById('app-shell')?.classList.toggle('low-light-screen-assist', shouldGlowFill);
 
     if (diag.isAcceptable) {
       this.clearQualityDropTimer();
