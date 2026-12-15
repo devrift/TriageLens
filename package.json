@@ -1,6 +1,6 @@
 {
   "name": "triagelens",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "Offline-first, client-side, zero-hardware mobile vital sign telemetry engine",
   "type": "module",
   "main": "./dist/index.js",

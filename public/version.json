@@ -1,14 +1,14 @@
 {
-  "version": "1.2.6",
-  "versionCode": 12,
+  "version": "1.2.7",
+  "versionCode": 13,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.6 Available",
+  "title": "TriageLens v1.2.7 Available",
   "releaseNotes": [
-    "New premium 3D landing page with motion, particles, and tilt cards",
-    "Cleaner live scan values: noisy frames are hidden instead of shown",
-    "New glass app icon and low-cost AI companion"
+    "New first-launch welcome, profile setup, and quick tutorial",
+    "Edit your profile or replay the tutorial from Settings",
+    "Premium 3D landing page and cleaner live scan values"
   ]
 }

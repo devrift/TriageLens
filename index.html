@@ -17,6 +17,7 @@
 
   <link rel="stylesheet" href="/src/ui/style.css" />
   <link rel="stylesheet" href="/src/ui/landing.css" />
+  <link rel="stylesheet" href="/src/ui/onboarding.css" />
 
   <!-- Strict Route & Native Environment Isolation Gate -->
   <script>
@@ -517,6 +518,111 @@
        2. ISOLATED NATIVE & `/app` MOBILE SCANNER SHELL (Zero Mock Data)
        ========================================================================= -->
   <div id="app-shell" class="app-viewport">
+    <!-- First-Launch Onboarding: Welcome, Profile & Quick Tutorial -->
+    <div id="onboarding-overlay" class="onboarding-overlay" role="dialog" aria-modal="true" aria-labelledby="ob-title-1" hidden>
+      <div class="onboarding-shell">
+        <div class="onboarding-topline">
+          <img src="/icon-1024.png" alt="" class="onboarding-logo" width="38" height="38" />
+          <span class="onboarding-brand">TRIAGELENS</span>
+          <span id="onboarding-step-label" class="onboarding-step-label">Step 1 of 3</span>
+        </div>
+        <div class="onboarding-progress" aria-hidden="true">
+          <div id="onboarding-progress-fill" class="onboarding-progress-fill"></div>
+        </div>
+
+        <!-- STEP 1: Welcome -->
+        <section id="onboarding-step-1" class="onboarding-step">
+          <div class="ob-badge">Welcome</div>
+          <h2 id="ob-title-1">Your phone is now a <span class="serif-accent">wellness scanner.</span></h2>
+          <p class="ob-sub">TriageLens reads small color changes in your camera image and turns them into simple wellness numbers. No extra hardware, no account, no cost.</p>
+          <ul class="ob-feature-list">
+            <li>
+              <span class="ob-feature-ico" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
+              </span>
+              <span><strong>Pulse, breathing, and HRV</strong>Measured from your face or finger in about 15 seconds.</span>
+            </li>
+            <li>
+              <span class="ob-feature-ico" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
+              </span>
+              <span><strong>Private by design</strong>Camera frames stay on your phone. Nothing is uploaded.</span>
+            </li>
+            <li>
+              <span class="ob-feature-ico" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+              </span>
+              <span><strong>Clear guidance</strong>Plain-language tips after every scan, with a safety floor for high values.</span>
+            </li>
+          </ul>
+          <div class="ob-actions">
+            <button id="ob-start" class="primary-scan-pill" type="button">Get Started</button>
+          </div>
+        </section>
+
+        <!-- STEP 2: Profile -->
+        <section id="onboarding-step-2" class="onboarding-step" hidden>
+          <div class="ob-badge">About you</div>
+          <h2 id="ob-title-2">Set up your <span class="serif-accent">profile.</span></h2>
+          <p class="ob-sub">This helps you label your scans and track your own baseline. It stays on this device only and is never sent to the AI or any server.</p>
+          <label class="ob-field">
+            <span>Name <em>(optional)</em></span>
+            <input id="ob-name" type="text" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Your first name" />
+          </label>
+          <div class="ob-row">
+            <label class="ob-field">
+              <span>Age <em>(optional)</em></span>
+              <input id="ob-age" type="number" min="1" max="120" inputmode="numeric" placeholder="e.g. 34" />
+            </label>
+            <label class="ob-field">
+              <span>Sex <em>(optional)</em></span>
+              <select id="ob-sex">
+                <option value="">Prefer not to say</option>
+                <option value="female">Female</option>
+                <option value="male">Male</option>
+                <option value="other">Other</option>
+                <option value="prefer_not">Prefer not to say</option>
+              </select>
+            </label>
+          </div>
+          <p id="ob-error" class="ob-error" role="alert" hidden></p>
+          <div class="ob-actions">
+            <button id="ob-profile-back" class="ob-back" type="button">Back</button>
+            <button id="ob-profile-next" class="primary-scan-pill" type="button">Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 3: Quick Tutorial -->
+        <section id="onboarding-step-3" class="onboarding-step" hidden>
+          <div class="ob-badge">Quick tutorial</div>
+          <h2 id="ob-title-3">Get a <span class="serif-accent">clean scan.</span></h2>
+          <div class="ob-tips">
+            <div class="ob-tip">
+              <span class="ob-tip-num">1</span>
+              <div><strong>Face scan</strong><p>Hold the phone 30 to 40 cm from your face. Keep your whole face inside the corner marks and look at the camera.</p></div>
+            </div>
+            <div class="ob-tip">
+              <span class="ob-tip-num">2</span>
+              <div><strong>Finger scan</strong><p>Cover the rear camera and flash fully with one fingertip. Do not press hard. Keep the finger still.</p></div>
+            </div>
+            <div class="ob-tip">
+              <span class="ob-tip-num">3</span>
+              <div><strong>Good light, still body</strong><p>Sit in even light. Avoid strong backlight, moving, and talking. A steady 15-second scan gives the best signal.</p></div>
+            </div>
+            <div class="ob-tip">
+              <span class="ob-tip-num">4</span>
+              <div><strong>Read the result</strong><p>If a value is high, the app gives a clear safety tip. A weak scan shows an invalid result instead of a made-up number.</p></div>
+            </div>
+          </div>
+          <div class="ob-disclaimer">Screening and wellness use only. TriageLens is not a medical device and does not diagnose illness. If you feel very unwell, call your local emergency number now.</div>
+          <div class="ob-actions">
+            <button id="ob-tutorial-back" class="ob-back" type="button">Back</button>
+            <button id="ob-finish" class="primary-scan-pill" type="button">Start Scanning</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
     <!-- Clean Plain-Text Top Status Bar -->
     <header class="top-status-bar">
       <div class="brand-title">TriageLens</div>
@@ -782,6 +888,24 @@
               <span class="setting-sub">6 breaths/min inhale-exhale pacer during scans</span>
             </div>
             <button id="btn-toggle-pacer" class="setting-toggle-btn" type="button" aria-pressed="false">Off</button>
+          </div>
+
+          <!-- Local Profile Card -->
+          <div class="liquid-glass-card diag-card profile-diag-card">
+            <div class="diag-row-title">Your Profile</div>
+            <div class="diag-kv-row">
+              <span class="diag-k">Name</span>
+              <span id="profile-summary-name" class="diag-v">Not set</span>
+            </div>
+            <div class="diag-kv-row">
+              <span class="diag-k">Age</span>
+              <span id="profile-summary-age" class="diag-v">Not set</span>
+            </div>
+            <div class="update-action-row">
+              <button id="btn-edit-profile" class="setting-toggle-btn" type="button">Edit Profile</button>
+              <button id="btn-replay-tutorial" class="setting-toggle-btn" type="button">Replay Tutorial</button>
+            </div>
+            <div class="update-status-note">Stored only on this device. Never uploaded.</div>
           </div>
 
           <!-- In-App Updates Card -->

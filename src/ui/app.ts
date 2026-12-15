@@ -33,6 +33,12 @@ import {
   MEDICAL_DISCLAIMER,
 } from '../services/triageCompanion';
 import { UpdateService, UpdateCheckResult } from '../services/updateService';
+import {
+  loadUserProfile,
+  saveUserProfile,
+  sanitizeProfileAge,
+  type ProfileSex,
+} from '../services/userProfile';
 
 type AppTab = 'scanner' | 'mode' | 'history' | 'settings';
 
@@ -208,6 +214,150 @@ class TriageAppUI {
     this.startWaveformLoop();
     this.refreshUpdateStatus();
     this.checkForUpdatesSilently();
+    this.initOnboarding();
+  }
+
+  private initOnboarding(): void {
+    const overlay = document.getElementById('onboarding-overlay');
+    if (!overlay) return;
+
+    const steps: Record<number, HTMLElement> = {
+      1: document.getElementById('onboarding-step-1') as HTMLElement,
+      2: document.getElementById('onboarding-step-2') as HTMLElement,
+      3: document.getElementById('onboarding-step-3') as HTMLElement,
+    };
+    const stepLabel = document.getElementById('onboarding-step-label');
+    const progressFill = document.getElementById('onboarding-progress-fill');
+    const nameInput = document.getElementById('ob-name') as HTMLInputElement | null;
+    const ageInput = document.getElementById('ob-age') as HTMLInputElement | null;
+    const sexSelect = document.getElementById('ob-sex') as HTMLSelectElement | null;
+    const errorEl = document.getElementById('ob-error');
+    const summaryName = document.getElementById('profile-summary-name');
+    const summaryAge = document.getElementById('profile-summary-age');
+
+    let profile = loadUserProfile();
+    let fromSettings = false;
+
+    const renderSummary = () => {
+      if (summaryName) summaryName.textContent = profile.name || 'Not set';
+      if (summaryAge) summaryAge.textContent = profile.age !== null ? `${profile.age} years` : 'Not set';
+    };
+
+    const prefillInputs = () => {
+      if (nameInput) nameInput.value = profile.name;
+      if (ageInput) ageInput.value = profile.age !== null ? String(profile.age) : '';
+      if (sexSelect) sexSelect.value = profile.sex;
+    };
+
+    const showStep = (step: number) => {
+      for (const key of [1, 2, 3]) {
+        steps[key].hidden = key !== step;
+      }
+      if (stepLabel) {
+        stepLabel.textContent = step === 1 ? 'Welcome' : step === 2 ? 'Profile' : 'Tutorial';
+      }
+      if (progressFill) progressFill.style.width = `${Math.round((step / 3) * 100)}%`;
+      if (errorEl) errorEl.hidden = true;
+      if (step === 2) nameInput?.focus();
+      if (step === 3) document.getElementById('ob-finish')?.focus();
+      overlay.scrollTop = 0;
+    };
+
+    const openOverlay = (step: number, openedFromSettings: boolean) => {
+      fromSettings = openedFromSettings;
+      profile = loadUserProfile();
+      prefillInputs();
+      overlay.hidden = false;
+      document.body.style.overflow = 'hidden';
+      showStep(step);
+    };
+
+    const closeOverlay = () => {
+      overlay.hidden = true;
+      document.body.style.overflow = '';
+      renderSummary();
+    };
+
+    const readProfileFromInputs = (): { ok: boolean; age: number | null; name: string; sex: ProfileSex } => {
+      const rawAge = ageInput?.value.trim() ?? '';
+      const parsedAge = sanitizeProfileAge(rawAge);
+      if (rawAge !== '' && parsedAge === null) {
+        if (errorEl) {
+          errorEl.textContent = 'Please enter an age between 1 and 120, or leave it empty.';
+          errorEl.hidden = false;
+        }
+        ageInput?.focus();
+        return { ok: false, age: null, name: '', sex: '' };
+      }
+      if (errorEl) errorEl.hidden = true;
+      return {
+        ok: true,
+        age: parsedAge,
+        name: nameInput?.value ?? '',
+        sex: (sexSelect?.value ?? '') as ProfileSex,
+      };
+    };
+
+    document.getElementById('ob-start')?.addEventListener('click', () => showStep(2));
+    document.getElementById('ob-profile-back')?.addEventListener('click', () => {
+      if (fromSettings) closeOverlay();
+      else showStep(1);
+    });
+    document.getElementById('ob-tutorial-back')?.addEventListener('click', () => {
+      if (fromSettings) closeOverlay();
+      else showStep(2);
+    });
+
+    document.getElementById('ob-profile-next')?.addEventListener('click', () => {
+      const inputs = readProfileFromInputs();
+      if (!inputs.ok) return;
+      profile = saveUserProfile({
+        name: inputs.name,
+        age: inputs.age,
+        sex: inputs.sex,
+        onboarded: fromSettings ? profile.onboarded : false,
+      });
+      renderSummary();
+      if (fromSettings) closeOverlay();
+      else showStep(3);
+    });
+
+    document.getElementById('ob-finish')?.addEventListener('click', () => {
+      const inputs = readProfileFromInputs();
+      if (!inputs.ok) return;
+      profile = saveUserProfile({
+        name: inputs.name,
+        age: inputs.age,
+        sex: inputs.sex,
+        onboarded: true,
+      });
+      closeOverlay();
+    });
+
+    ageInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('ob-profile-next')?.click();
+      }
+    });
+
+    document.getElementById('btn-edit-profile')?.addEventListener('click', () => openOverlay(2, true));
+    document.getElementById('btn-replay-tutorial')?.addEventListener('click', () => {
+      // In replay mode the tutorial Back button closes the overlay.
+      fromSettings = true;
+      profile = loadUserProfile();
+      prefillInputs();
+      overlay.hidden = false;
+      document.body.style.overflow = 'hidden';
+      showStep(3);
+      fromSettings = true;
+    });
+
+    renderSummary();
+
+    if (!profile.onboarded) {
+      openOverlay(1, false);
+    }
   }
 
   private loadPersistedSettings(): void {
