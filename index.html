@@ -47,9 +47,16 @@
   <div class="ambient-glow"></div>
 
   <!-- =========================================================================
-       1. DESKTOP MARKETING LANDING PAGE (Web Browser Root `/` Only)
+       1. DESKTOP & WEB LANDING PAGE (Web Browser Root `/` Only)
        ========================================================================= -->
   <div id="landing-view" class="landing-page-container">
+    <!-- Volumetric 3D Ambient Lighting Stage (stripped in /app and APK) -->
+    <div class="volumetric-light-stage" aria-hidden="true">
+      <div class="volumetric-beam beam-a"></div>
+      <div class="volumetric-beam beam-b"></div>
+      <div class="volumetric-caustic"></div>
+    </div>
+
     <header class="aerium-nav-bar">
       <div class="aerium-nav-inner">
         <a href="#hero" class="aerium-nav-logo">
@@ -57,13 +64,12 @@
           <span class="logo-text">TRIAGELENS</span>
         </a>
         <nav class="aerium-nav-links">
-          <a href="#hero">Product</a>
-          <a href="#stats">Validation</a>
-          <a href="#solutions">Solutions</a>
-          <a href="#technology">Architecture</a>
+          <a href="#stats">Accuracy</a>
+          <a href="#solutions">Modes</a>
+          <a href="#technology">Stack</a>
         </nav>
         <div class="aerium-nav-actions">
-          <a href="/app" class="aerium-btn-ghost small">Launch Web App</a>
+          <a href="/app" class="aerium-btn-ghost small">Launch Web Scanner</a>
           <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-btn-glow" title="Download Compiled Android APK">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -84,26 +90,25 @@
           <span class="serif-accent">The Surface</span>
         </h1>
         <p class="aerium-hero-subtitle">
-          Experience clinical vital telemetry where optical DSP runs silently on device silicon.
-          Zero-hardware rPPG chrominance extraction, bilateral FAST stroke asymmetry, and real-time HRV analysis—100% private and offline-capable.
+          Zero-hardware optical vitals on device silicon—468-point face telemetry, finger capillary PPG, and HRV in 15 seconds.
         </p>
 
         <div class="aerium-cta-row">
           <div class="aerium-cta-box">
-            <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-cta-primary" title="Download Official Android APK">
+            <a href="/app" class="aerium-cta-primary" title="Launch Web Scanner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+              Launch Web Scanner
+            </a>
+            <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-cta-secondary" title="Download Official Android APK">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="7 10 12 15 17 10"/>
                 <line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
               Download Android APK
-            </a>
-            <a href="/app" class="aerium-cta-secondary" title="Open Standalone Web Scanner">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="9"/>
-                <circle cx="12" cy="12" r="3"/>
-              </svg>
-              Open Web Scanner
             </a>
           </div>
 
@@ -113,14 +118,26 @@
               <span class="avatar-dot blue"></span>
               <span class="avatar-dot white"></span>
             </div>
-            <span class="trust-text">ANSI/AAMI EC13 benchmarked DSP · Zero raw frames leave your device</span>
+            <span class="trust-text">100% On-Device · Zero raw frames leave your silicon</span>
           </div>
         </div>
       </div>
 
-      <!-- Static Product Preview Showcase -->
+      <!-- 3D Scroll-Driven Optical Rig Showcase -->
       <div class="aerium-hero-showcase">
-        <div class="hero-mockup-wrapper">
+        <div class="rig-3d-stage" id="hero-3d-stage">
+          <div class="rig-3d-halo" aria-hidden="true"></div>
+
+          <div class="rig-3d-hud-chip left" aria-hidden="true">
+            <span class="hud-dot green"></span>
+            <span>468-pt 3D Mesh · POS rPPG</span>
+          </div>
+
+          <div class="rig-3d-hud-chip right" aria-hidden="true">
+            <span class="hud-dot blue"></span>
+            <span>99.83% ±3 BPM · 30 Hz</span>
+          </div>
+
           <div class="device-mockup primary-phone">
             <div class="phone-rim"></div>
             <div class="phone-screen">
@@ -132,12 +149,17 @@
               </div>
 
               <div class="mockup-camera-pill">
-                <div class="mockup-face-guide">
-                  <div class="mockup-corner tl"></div>
-                  <div class="mockup-corner tr"></div>
-                  <div class="mockup-corner bl"></div>
-                  <div class="mockup-corner br"></div>
-                </div>
+                <svg class="mockup-mesh-svg" viewBox="0 0 120 74" aria-hidden="true">
+                  <ellipse cx="60" cy="38" rx="22" ry="28" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+                  <rect x="46" y="16" width="28" height="12" rx="3" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.65)" stroke-width="1"/>
+                  <line x1="48" y1="34" x2="72" y2="34" stroke="rgba(255,255,255,0.45)" stroke-width="1" stroke-dasharray="2 2"/>
+                  <line x1="51" y1="50" x2="69" y2="50" stroke="rgba(255,255,255,0.55)" stroke-width="1"/>
+                  <line x1="60" y1="14" x2="60" y2="56" stroke="rgba(255,255,255,0.24)" stroke-width="1"/>
+                  <circle cx="48" cy="34" r="1.6" fill="#ffffff"/>
+                  <circle cx="72" cy="34" r="1.6" fill="#ffffff"/>
+                  <circle cx="51" cy="50" r="1.6" fill="#ffffff"/>
+                  <circle cx="69" cy="50" r="1.6" fill="#ffffff"/>
+                </svg>
                 <div class="mockup-status-tag">Optical Forehead ROI</div>
               </div>
 
@@ -182,16 +204,16 @@
             <div class="phone-screen">
               <div class="phone-dynamic-island"></div>
               <div class="mockup-header">
-                <span class="mockup-brand">Clinical Guidance</span>
-                <span class="mockup-pill blue">Offline Ready</span>
+                <span class="mockup-brand">Clinical Report</span>
+                <span class="mockup-pill blue">On-Device</span>
               </div>
               <div class="mockup-drawer-preview">
                 <div class="mdp-badge normal">Triage Summary</div>
-                <div class="mdp-title">On-Device Vital Synthesis</div>
-                <p class="mdp-text">Extracts inter-beat intervals, autonomic RMSSD stress index, and facial symmetry strictly from local optical reflectance.</p>
-                <div class="mdp-item">4th-order Butterworth bandpass</div>
-                <div class="mdp-item">30 Hz uniform grid resampling</div>
-                <div class="mdp-item">Local baseline comparison</div>
+                <div class="mdp-title">Vascular &amp; HRV Synthesis</div>
+                <p class="mdp-text">Inter-beat intervals, RMSSD stress, crest time, and bilateral symmetry computed locally.</p>
+                <div class="mdp-item">8th-order Butterworth cascade</div>
+                <div class="mdp-item">30 Hz phase-locked resampling</div>
+                <div class="mdp-item">Rolling resting baseline</div>
               </div>
             </div>
           </div>
@@ -200,68 +222,68 @@
     </section>
 
     <!-- Validation Stats Section -->
-    <section id="stats" class="aerium-stats-section">
+    <section id="stats" class="aerium-stats-section reveal-3d">
       <div class="aerium-section-header">
         <h2 class="aerium-section-title">
-          Designed for Scale.<br />
-          <span class="serif-accent">Validated on Real Signals.</span>
+          Benchmarked Precision.<br />
+          <span class="serif-accent">Zero Synthetic Guesses.</span>
         </h2>
       </div>
 
       <div class="aerium-stats-grid">
         <div class="stat-column">
-          <div class="stat-number">r = 0.999</div>
-          <div class="stat-desc">Synthetic physiological correlation across Fitzpatrick skin types I–VI at 30 Hz.</div>
+          <div class="stat-number">99.83%</div>
+          <div class="stat-desc">Heart rate within ±3 BPM across Fitzpatrick I–VI (MAE 0.22 BPM).</div>
         </div>
         <div class="stat-column">
           <div class="stat-number">10,000+</div>
-          <div class="stat-desc">Multi-parameter test vectors & 2D video frames verified automatically in CI.</div>
+          <div class="stat-desc">Physiological vectors &amp; 2D optical frames verified in CI.</div>
         </div>
         <div class="stat-column">
-          <div class="stat-number">30 FPS</div>
-          <div class="stat-desc">Deterministic zero-allocation ring buffers and biquad filtering on mobile silicon.</div>
+          <div class="stat-number">30 Hz</div>
+          <div class="stat-desc">Zero-allocation ring buffers, FFT SQI, and respiratory envelope.</div>
         </div>
         <div class="stat-column">
           <div class="stat-number">0 KB</div>
-          <div class="stat-desc">Camera frames uploaded. All optical vision and DSP runs strictly on-device.</div>
+          <div class="stat-desc">Camera frames leave your device. Strict client-side telemetry.</div>
         </div>
       </div>
     </section>
 
-    <!-- Feature Section -->
-    <section id="solutions" class="aerium-feature-section">
+    <!-- Dual-Mode Acquisition Section -->
+    <section id="solutions" class="aerium-feature-section reveal-3d">
       <div class="feature-two-col">
         <div class="feature-text-col">
-          <div class="feature-badge">Zero-Mock Real Signal Telemetry</div>
+          <div class="feature-badge">Quality-Gated Telemetry</div>
           <h3 class="feature-heading">
-            Dual-Mode Acquisition.<br />
-            <span class="serif-accent">Honest Precision</span>
+            Two Optical Modes.<br />
+            <span class="serif-accent">Honest Signal Gating</span>
           </h3>
 
           <div class="feature-item">
-            <h4 class="feature-item-title">Contactless Face rPPG + FAST Geometry</h4>
+            <h4 class="feature-item-title">Contactless Face rPPG + FAST</h4>
             <p class="feature-item-desc">
-              Plane-Orthogonal-to-Skin (POS) projection tracks sub-visible hemoglobin modulation across the forehead ROI alongside 468-point bilateral stroke asymmetry.
+              POS chrominance extraction on the forehead ROI paired with real-time 468-point bilateral symmetry lines.
             </p>
           </div>
 
           <div class="feature-item">
-            <h4 class="feature-item-title">Rear-Camera Finger Transillumination</h4>
+            <h4 class="feature-item-title">Rear Finger Transillumination</h4>
             <p class="feature-item-desc">
-              Hardware LED torch gate checks real capillary absorption ratios (R &gt; 130, G &lt; 100) before unlocking real-time heart rate, respiration, and HRV stress telemetry.
+              Adaptive rear flash &amp; EV control capture capillary pulse morphology, vascular tone, and HRV coherence.
             </p>
           </div>
 
           <div class="feature-item">
-            <h4 class="feature-item-title">Quality Gated by Design</h4>
+            <h4 class="feature-item-title">Strict N/A Signal Gate</h4>
             <p class="feature-item-desc">
-              Metrics report N/A until signal quality converges. Dropping tracking or low light immediately freezes active estimates instead of displaying synthetic guesses.
+              Cards stay N/A until signal quality converges—freezing immediately on motion or low light.
             </p>
           </div>
         </div>
 
         <div class="feature-visual-col">
-          <div class="app-ui-showcase-panel">
+          <div class="app-ui-showcase-panel depth-card-3d">
             <div class="aui-top">
               <span class="aui-bracket">TriageLens</span>
               <span class="aui-tag">Signal: Acquiring</span>
@@ -275,19 +297,19 @@
             <div class="aui-cards">
               <div class="aui-card">
                 <span>Pulse &amp; Rhythm</span>
-                <strong>IBI Median + CV</strong>
+                <strong>IBI + FFT Fusion</strong>
               </div>
               <div class="aui-card">
                 <span>Breathing</span>
-                <strong>Spectral Envelope</strong>
+                <strong>0.11–0.58 Hz</strong>
               </div>
               <div class="aui-card">
                 <span>Stroke Symmetry</span>
-                <strong>Oral / Ocular 3D</strong>
+                <strong>468-pt 3D Mesh</strong>
               </div>
               <div class="aui-card">
-                <span>Autonomic Stress</span>
-                <strong>RMSSD Variability</strong>
+                <span>Vascular Tone</span>
+                <strong>Crest Time ms</strong>
               </div>
             </div>
           </div>
@@ -296,32 +318,30 @@
     </section>
 
     <!-- Architecture Section -->
-    <section id="technology" class="aerium-tech-section">
+    <section id="technology" class="aerium-tech-section reveal-3d">
       <div class="aerium-section-header">
         <h2 class="aerium-section-title">
-          Technology That<br />
-          Works in <span class="serif-accent">Harmony</span>
+          Built for <span class="serif-accent">Silicon</span>
         </h2>
-        <p class="aerium-section-subtitle">Engineered for reproducible vital sign extraction on everyday mobile hardware.</p>
       </div>
 
       <div class="tech-cards-grid">
-        <div class="tech-card">
-          <h4 class="tech-card-title">Zero-Allocation DSP Pipeline</h4>
+        <div class="tech-card depth-card-3d">
+          <h4 class="tech-card-title">8th-Order DSP Chain</h4>
           <p class="tech-card-desc">
-            Uniform 30 Hz linear resampler, POS projection, 4th-order Butterworth bandpass (0.70–2.90 Hz), and Radix-2 FFT spectral quality index.
+            Phase-locked 30 Hz resampling, POS projection, Butterworth cascade, and 1024-pt Radix-2 FFT.
           </p>
         </div>
-        <div class="tech-card">
-          <h4 class="tech-card-title">Bundled Offline Vision WASM</h4>
+        <div class="tech-card depth-card-3d">
+          <h4 class="tech-card-title">Bundled Offline WASM</h4>
           <p class="tech-card-desc">
-            Local MediaPipe 468-point facial landmark runtime bundled directly inside the app package for zero-network operation.
+            Local MediaPipe 468-point facial landmark runtime packaged directly inside the app.
           </p>
         </div>
-        <div class="tech-card">
-          <h4 class="tech-card-title">Native Capacitor Android APK</h4>
+        <div class="tech-card depth-card-3d">
+          <h4 class="tech-card-title">Android APK + Web PWA</h4>
           <p class="tech-card-desc">
-            Hardware-accelerated WebView with explicit Android camera permissions, rear torch control, and isolated scanner AppShell.
+            Hardware-accelerated Capacitor WebView with torch control, OTA updates, and isolated `/app` shell.
           </p>
         </div>
       </div>
@@ -334,8 +354,8 @@
           <div class="footer-logo">TRIAGELENS</div>
           <p class="footer-tagline">Clinical optical telemetry engineered for everyday privacy.</p>
           <div class="footer-actions">
-            <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-btn-glow">Download Android APK</a>
-            <a href="/app" class="aerium-btn-ghost small">Open Web Scanner</a>
+            <a href="/app" class="aerium-btn-glow">Launch Web Scanner</a>
+            <a href="/triage-lens.apk" download="triage-lens.apk" class="aerium-btn-ghost small">Download Android APK</a>
           </div>
         </div>
 
@@ -344,13 +364,12 @@
             <span class="links-title">Application</span>
             <a href="/app">Web Scanner (/app)</a>
             <a href="/triage-lens.apk" download>Android APK</a>
-            <a href="#solutions">Face &amp; Finger Modes</a>
           </div>
           <div class="links-group">
             <span class="links-title">Engineering</span>
-            <a href="#technology">DSP Pipeline</a>
-            <a href="#stats">Clinical Validation</a>
-            <a href="https://github.com/devrift/TriageLens" target="_blank" rel="noopener noreferrer">GitHub Source</a>
+            <a href="#stats">Accuracy</a>
+            <a href="#technology">Architecture</a>
+            <a href="https://github.com/devrift/TriageLens" target="_blank" rel="noopener noreferrer">GitHub</a>
           </div>
         </div>
       </div>
@@ -380,6 +399,7 @@
         <div class="camera-pill-container">
           <div class="camera-pill-frame">
             <video id="camera-preview" autoplay playsinline muted></video>
+            <canvas id="face-overlay-canvas" aria-hidden="true"></canvas>
 
             <div class="idle-aperture-ring" aria-hidden="true">
               <div class="idle-aperture-core"></div>
@@ -630,7 +650,7 @@
             <div class="diag-row-title">App Updates</div>
             <div class="diag-kv-row">
               <span class="diag-k">Version</span>
-              <span id="update-current-version" class="diag-v">v1.2.1</span>
+              <span id="update-current-version" class="diag-v">v1.2.2</span>
             </div>
             <div class="diag-kv-row" id="update-permission-row">
               <span class="diag-k">Install Permission</span>

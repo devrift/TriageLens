@@ -1,13 +1,13 @@
 {
-  "version": "1.2.1",
-  "versionCode": 7,
+  "version": "1.2.2",
+  "versionCode": 8,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.1 Available",
+  "title": "TriageLens v1.2.2 Available",
   "releaseNotes": [
-    "99.83% clinical heart-rate accuracy upgrade across Fitzpatrick I–VI & low-SNR signals",
-    "Hardened Android WebView hardware acceleration, camera permission flow, and OTA APK updates",
-    "Resolved multi-camera switching/torch races and hardened offline storage & security"
+    "Added live facial landmark tracking overlay during Face rPPG scans",
+    "Enabled secure server-side Vercel AI Companion triage proxy with zero client key exposure",
+    "Refreshed 3D volumetric landing stage and iOS 26/27 liquid-glass animations"
   ]
 }

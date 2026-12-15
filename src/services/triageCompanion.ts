@@ -277,8 +277,78 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
 }
 
 /**
- * Request online companion guidance using configured Gemini or OpenRouter endpoint,
- * gracefully falling back to deterministic offline analysis on network or credential absence.
+ * Determine the Vercel Companion serverless endpoint URL.
+ * Uses relative `/api/companion` on deployed HTTPS origins and the production
+ * Vercel endpoint when running inside Capacitor Android WebView or local dev.
+ */
+function getCompanionEndpointUrl(): string {
+  if (typeof window !== 'undefined' && window.location) {
+    const { protocol, hostname } = window.location;
+    if (protocol === 'https:' && hostname && hostname !== 'localhost' && hostname !== '127.0.0.1') {
+      return '/api/companion';
+    }
+  }
+  return 'https://tagemeds.vercel.app/api/companion';
+}
+
+/**
+ * Query the server-side Vercel `/api/companion` function with numerical telemetry only.
+ * Returns null if the server reports `{ unconfigured: true }` or is unreachable.
+ */
+async function queryVercelCompanionProxy(
+  input: TriageCompanionInput,
+  offlineFloor: TriageCompanionOutput['severityLevel']
+): Promise<TriageCompanionOutput | null> {
+  const endpoint = getCompanionEndpointUrl();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        mode: input.mode,
+        telemetry: buildSanitizedTelemetryPayload(input.telemetry),
+        baselineDelta: input.baselineDelta,
+        patientContext: input.patientContext,
+      }),
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const parsed = (await response.json()) as Record<string, unknown>;
+    if (!parsed || parsed.unconfigured === true) {
+      return null;
+    }
+
+    if (typeof parsed.summaryText !== 'string' || typeof parsed.guidanceText !== 'string') {
+      return null;
+    }
+
+    const advice = Array.isArray(parsed.actionableAdvice)
+      ? parsed.actionableAdvice.filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+      : [];
+
+    return {
+      summaryText: parsed.summaryText.trim() || 'Vitals telemetry analyzed.',
+      guidanceText: parsed.guidanceText.trim() || 'Telemetry processed.',
+      severityLevel: normalizeSeverity(parsed.severityLevel, offlineFloor),
+      actionableAdvice: advice.length > 0 ? advice : ['Rest comfortably.'],
+      isOfflineFallback: false,
+      generatedAt: typeof parsed.generatedAt === 'number' ? parsed.generatedAt : Date.now(),
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Request online companion guidance via the Vercel `/api/companion` proxy (or configured
+ * Node/test keys), gracefully falling back to deterministic offline analysis on error.
  */
 export async function getTriageGuidance(input: TriageCompanionInput): Promise<TriageCompanionOutput> {
   const offlineGuidance = generateOfflineGuidance(input);
@@ -288,15 +358,28 @@ export async function getTriageGuidance(input: TriageCompanionInput): Promise<Tr
     return offlineGuidance;
   }
 
-  const { geminiKey, openRouterKey } = getApiKeys();
-
-  // If no online connection, fetch unavailable, or no API keys configured, return instant offline clinical guidance
+  // If offline or fetch unavailable, return instant offline clinical guidance
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-  if (!isOnline || typeof fetch !== 'function' || (!geminiKey && !openRouterKey)) {
+  if (!isOnline || typeof fetch !== 'function') {
     return offlineGuidance;
   }
 
-  // Prioritize OpenRouter (gpt-4o-mini is ultra-reliable) then Gemini, cascading safely
+  // 1. Prefer server-side Vercel proxy so API keys never ship in client/APK bundles
+  try {
+    const proxyResult = await queryVercelCompanionProxy(input, offlineGuidance.severityLevel);
+    if (proxyResult) {
+      return proxyResult;
+    }
+  } catch {
+    // Fall through to optional direct Node/server keys or deterministic offline fallback
+  }
+
+  const { geminiKey, openRouterKey } = getApiKeys();
+  if (!geminiKey && !openRouterKey) {
+    return offlineGuidance;
+  }
+
+  // 2. Prioritize OpenRouter then Gemini when keys exist in non-browser server environments
   if (openRouterKey) {
     try {
       return await queryOpenRouterCompanion(input, openRouterKey, offlineGuidance.severityLevel);

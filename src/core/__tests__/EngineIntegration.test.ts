@@ -1036,5 +1036,109 @@ describe('Engine Integration & Subsystem Tests', () => {
         (globalThis as any).performance = originalPerf;
       }
     });
+
+    it('emits reused zero-allocation face overlay landmarks in face mode and null on finger/stop', async () => {
+      const engine = new FaceMeshEngine();
+      const pixelData = new Uint8ClampedArray(64 * 64 * 4);
+      for (let i = 0; i < 64 * 64; i++) {
+        const off = i * 4;
+        pixelData[off] = 175;
+        pixelData[off + 1] = 120;
+        pixelData[off + 2] = 95;
+        pixelData[off + 3] = 255;
+      }
+
+      (engine as any).offscreenCanvas = { width: 64, height: 64 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: pixelData }),
+      };
+
+      const makeLandmarks = (shiftX: number) =>
+        new Array(468).fill(null).map((_, idx) => ({
+          x: 0.2 + (idx / 468) * 0.5 + shiftX,
+          y: 0.2 + (idx / 468) * 0.6,
+          z: 0,
+        }));
+
+      let onResultsCb: ((res: any) => void) | null = null;
+      let frameIdx = 0;
+      (engine as any).isInitialized = true;
+      (engine as any).isMediaPipeDisabled = false;
+      (engine as any).faceMesh = {
+        onResults: (cb: any) => {
+          onResultsCb = cb;
+        },
+        send: vi.fn(async () => {
+          const lm = makeLandmarks(frameIdx === 0 ? 0 : 0.01);
+          frameIdx++;
+          onResultsCb?.({ multiFaceLandmarks: [lm] });
+        }),
+        close: () => {},
+      };
+      // Wire callback since we mocked faceMesh after construction
+      (engine as any).faceMesh.onResults((results: any) => {
+        (engine as any).latestResults = results;
+        (engine as any).hasSucceededOnce = true;
+        if ((engine as any).resolveFramePromise) {
+          const resolve = (engine as any).resolveFramePromise;
+          (engine as any).resolveFramePromise = null;
+          resolve(results);
+        }
+      });
+
+      const video = { readyState: 4, videoWidth: 640, videoHeight: 480 } as HTMLVideoElement;
+      const res1 = await engine.processFrame(video);
+      const res2 = await engine.processFrame(video);
+
+      expect(res1?.hasLandmarks).toBe(true);
+      expect(res1?.landmarks).toBeDefined();
+      expect(res1?.landmarks?.length).toBe(FaceMeshEngine.OVERLAY_LANDMARK_INDICES.length);
+      // Same array reference reused across frames (zero per-frame heap allocation)
+      expect(res2?.landmarks).toBe(res1?.landmarks);
+      // Index 38 corresponds to right eye outer (landmark 33)
+      const expectedX33 = 0.2 + (33 / 468) * 0.5 + 0.01;
+      expect(res2?.landmarks?.[38].x).toBeCloseTo(expectedX33, 5);
+
+      // Verify TriageCoordinator.onFaceLandmarks emits in face mode and clears with null in finger/stop
+      const emitted: Array<Array<{ x: number; y: number }> | null> = [];
+      const coordinator = new TriageCoordinator({}, {
+        onFaceLandmarks: (lm) => emitted.push(lm),
+      });
+
+      (coordinator as any).attachedVideoEl = video;
+      (coordinator as any).isRunning = true;
+      (coordinator as any).mode = 'face';
+      (coordinator as any).faceEngine = engine;
+      (coordinator as any).transitionTo('ACQUIRING');
+
+      await (coordinator as any).processLoop();
+      expect(emitted.length).toBe(1);
+      expect(emitted[0]?.length).toBe(FaceMeshEngine.OVERLAY_LANDMARK_INDICES.length);
+
+      // Switching to finger mode emits null
+      (coordinator as any).mode = 'finger';
+      (coordinator as any).fingerEngine = {
+        sampleFingerFrame: () => ({
+          rgb: [195, 55, 35],
+          luma: 140,
+          isFingerPlaced: true,
+          isPlacementValid: true,
+          signalValue: -0.28,
+          timestamp: 1000,
+        }),
+        reset: () => {},
+        destroy: () => {},
+      };
+      await (coordinator as any).processLoop();
+      expect(emitted[emitted.length - 1]).toBeNull();
+
+      // Stopping processing emits null
+      emitted.length = 0;
+      coordinator.stopProcessing();
+      expect(emitted).toEqual([null]);
+
+      coordinator.destroy();
+    });
   });
 });

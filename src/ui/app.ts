@@ -68,6 +68,8 @@ class TriageAppUI {
   // Scanner Tab DOM
   private cameraPillFrame!: HTMLElement;
   private videoEl!: HTMLVideoElement;
+  private faceOverlayCanvas!: HTMLCanvasElement;
+  private faceOverlayCtx: CanvasRenderingContext2D | null = null;
   private faceTargetBox!: HTMLElement;
   private fingerTargetBox!: HTMLElement;
   private cameraStatusText!: HTMLElement;
@@ -181,7 +183,8 @@ class TriageAppUI {
 
     const isAppContext = this.isAppShellActive();
     if (!isAppContext) {
-      // Landing page only: do not start camera, do not attach canvas loop
+      // Landing page only: run lightweight 3D scroll/lighting effects, never start camera
+      this.initLandingEffects();
       return;
     }
 
@@ -288,6 +291,8 @@ class TriageAppUI {
     // Scanner tab elements
     this.cameraPillFrame = document.querySelector('.camera-pill-frame') as HTMLElement;
     this.videoEl = document.getElementById('camera-preview') as HTMLVideoElement;
+    this.faceOverlayCanvas = document.getElementById('face-overlay-canvas') as HTMLCanvasElement;
+    this.faceOverlayCtx = this.faceOverlayCanvas?.getContext('2d') ?? null;
     this.faceTargetBox = document.getElementById('face-target-box') as HTMLElement;
     this.fingerTargetBox = document.getElementById('finger-target-box') as HTMLElement;
     this.cameraStatusText = document.getElementById('camera-status-text') as HTMLElement;
@@ -500,9 +505,14 @@ class TriageAppUI {
     // Canvas DPR + ResizeObserver listener
     this.resizeCanvas();
     window.addEventListener('resize', () => this.resizeCanvas());
-    if (typeof ResizeObserver !== 'undefined' && this.waveformCanvas) {
+    if (typeof ResizeObserver !== 'undefined') {
       this.waveformResizeObserver = new ResizeObserver(() => this.resizeCanvas());
-      this.waveformResizeObserver.observe(this.waveformCanvas);
+      if (this.waveformCanvas) {
+        this.waveformResizeObserver.observe(this.waveformCanvas);
+      }
+      if (this.cameraPillFrame) {
+        this.waveformResizeObserver.observe(this.cameraPillFrame);
+      }
     }
 
     const teardownOnExit = () => {
@@ -598,17 +608,233 @@ class TriageAppUI {
   }
 
   private resizeCanvas(): void {
-    if (!this.waveformCanvas) return;
     const dpr = window.devicePixelRatio || 1;
-    const rect = this.waveformCanvas.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const targetW = Math.round(rect.width * dpr);
-      const targetH = Math.round(rect.height * dpr);
-      if (this.waveformCanvas.width !== targetW || this.waveformCanvas.height !== targetH) {
-        this.waveformCanvas.width = targetW;
-        this.waveformCanvas.height = targetH;
+    if (this.waveformCanvas) {
+      const rect = this.waveformCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const targetW = Math.round(rect.width * dpr);
+        const targetH = Math.round(rect.height * dpr);
+        if (this.waveformCanvas.width !== targetW || this.waveformCanvas.height !== targetH) {
+          this.waveformCanvas.width = targetW;
+          this.waveformCanvas.height = targetH;
+        }
       }
     }
+    if (this.faceOverlayCanvas && this.cameraPillFrame) {
+      const pillRect = this.cameraPillFrame.getBoundingClientRect();
+      if (pillRect.width > 0 && pillRect.height > 0) {
+        const targetW = Math.round(pillRect.width * dpr);
+        const targetH = Math.round(pillRect.height * dpr);
+        if (this.faceOverlayCanvas.width !== targetW || this.faceOverlayCanvas.height !== targetH) {
+          this.faceOverlayCanvas.width = targetW;
+          this.faceOverlayCanvas.height = targetH;
+        }
+      }
+    }
+  }
+
+  private clearFaceOverlay(): void {
+    this.cameraPillFrame?.classList.remove('has-face-mesh');
+    if (this.faceOverlayCtx && this.faceOverlayCanvas) {
+      this.faceOverlayCtx.clearRect(0, 0, this.faceOverlayCanvas.width, this.faceOverlayCanvas.height);
+    }
+  }
+
+  private renderFaceOverlay(landmarks: Array<{ x: number; y: number }> | null): void {
+    if (
+      !this.faceOverlayCtx ||
+      !this.faceOverlayCanvas ||
+      !landmarks ||
+      landmarks.length < 42 ||
+      this.currentMode !== 'face' ||
+      !this.coordinator.isScanRunning()
+    ) {
+      this.clearFaceOverlay();
+      return;
+    }
+
+    const cw = this.faceOverlayCanvas.width;
+    const ch = this.faceOverlayCanvas.height;
+    if (cw <= 0 || ch <= 0) return;
+
+    const ctx = this.faceOverlayCtx;
+    ctx.clearRect(0, 0, cw, ch);
+
+    const rect = this.cameraPillFrame.getBoundingClientRect();
+    const viewW = Math.max(1, rect.width);
+    const viewH = Math.max(1, rect.height);
+    const dpr = cw / viewW;
+
+    const vidW = this.videoEl?.videoWidth > 0 ? this.videoEl.videoWidth : 640;
+    const vidH = this.videoEl?.videoHeight > 0 ? this.videoEl.videoHeight : 480;
+    const coverScale = Math.max(viewW / vidW, viewH / vidH);
+    const renderedW = vidW * coverScale;
+    const renderedH = vidH * coverScale;
+    const offsetX = (renderedW - viewW) * 0.5;
+    const offsetY = (renderedH - viewH) * 0.5;
+
+    const px = (idx: number) => (landmarks[idx].x * renderedW - offsetX) * dpr;
+    const py = (idx: number) => (landmarks[idx].y * renderedH - offsetY) * dpr;
+
+    this.cameraPillFrame.classList.add('has-face-mesh');
+
+    // 1. Face oval contour (indices 0..35)
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(0));
+    for (let i = 1; i <= 35; i++) {
+      ctx.lineTo(px(i), py(i));
+    }
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = Math.max(1, 1.15 * dpr);
+    ctx.stroke();
+
+    // 2. Forehead rPPG optical ROI box from upper contour + glabella (0, 1, 2, 34, 35, 36)
+    const fhIdx = [0, 1, 2, 34, 35, 36];
+    let minFx = Infinity;
+    let maxFx = -Infinity;
+    let minFy = Infinity;
+    let maxFy = -Infinity;
+    for (const idx of fhIdx) {
+      const fx = px(idx);
+      const fy = py(idx);
+      if (fx < minFx) minFx = fx;
+      if (fx > maxFx) maxFx = fx;
+      if (fy < minFy) minFy = fy;
+      if (fy > maxFy) maxFy = fy;
+    }
+    const fhW = Math.max(8 * dpr, maxFx - minFx);
+    const fhH = Math.max(6 * dpr, (maxFy - minFy) * 0.86);
+    const padX = fhW * 0.14;
+    const boxX = minFx + padX;
+    const boxY = minFy + (maxFy - minFy) * 0.08;
+    const boxW = Math.max(8 * dpr, fhW - padX * 2);
+    const boxH = fhH;
+
+    ctx.fillStyle = this.isCalculationFrozen
+      ? 'rgba(255, 159, 10, 0.12)'
+      : 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+
+    ctx.strokeStyle = this.isCalculationFrozen
+      ? 'rgba(255, 159, 10, 0.72)'
+      : 'rgba(130, 225, 255, 0.78)';
+    ctx.lineWidth = Math.max(1, 1.1 * dpr);
+    ctx.setLineDash([4 * dpr, 3 * dpr]);
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+    ctx.setLineDash([]);
+
+    // 3. Midline cranial axis: top (0) -> nasion (37) -> nose tip (42) -> chin (18)
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(0));
+    ctx.lineTo(px(37), py(37));
+    if (landmarks[42]) ctx.lineTo(px(42), py(42));
+    ctx.lineTo(px(18), py(18));
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = Math.max(1, 0.9 * dpr);
+    ctx.stroke();
+
+    // 4. Inter-ocular & oral commissure FAST symmetry vectors + cheek struts
+    ctx.beginPath();
+    ctx.moveTo(px(38), py(38));
+    ctx.lineTo(px(39), py(39));
+    ctx.moveTo(px(40), py(40));
+    ctx.lineTo(px(41), py(41));
+    ctx.moveTo(px(38), py(38));
+    ctx.lineTo(px(40), py(40));
+    ctx.moveTo(px(39), py(39));
+    ctx.lineTo(px(41), py(41));
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = Math.max(1, 1.0 * dpr);
+    ctx.stroke();
+
+    // 5. Key anatomical tracking nodes
+    const keyPoints = [36, 37, 38, 39, 40, 41];
+    if (landmarks[43]) keyPoints.push(43);
+    if (landmarks[44]) keyPoints.push(44);
+    ctx.fillStyle = this.isCalculationFrozen
+      ? 'rgba(255, 159, 10, 0.92)'
+      : 'rgba(255, 255, 255, 0.92)';
+    for (const idx of keyPoints) {
+      ctx.beginPath();
+      ctx.arc(px(idx), py(idx), 1.9 * dpr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private initLandingEffects(): void {
+    const landing = document.getElementById('landing-view');
+    if (!landing) return;
+
+    const stage = document.getElementById('hero-3d-stage');
+    const reveals = Array.from(document.querySelectorAll<HTMLElement>('.reveal-3d'));
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion || typeof IntersectionObserver === 'undefined') {
+      reveals.forEach((el) => el.classList.add('is-revealed'));
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-revealed');
+          }
+        }
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -8% 0px' }
+    );
+    reveals.forEach((el) => observer.observe(el));
+
+    let targetTiltX = 0;
+    let targetTiltY = 0;
+    let curTiltX = 0;
+    let curTiltY = 0;
+    let scrollRAF: number | null = null;
+
+    const updateScrollVars = () => {
+      scrollRAF = null;
+      const maxHeroScroll = Math.max(480, window.innerHeight * 0.9);
+      const sp = Math.min(1.4, Math.max(0, window.scrollY / maxHeroScroll));
+      landing.style.setProperty('--scroll-p', sp.toFixed(4));
+      if (stage) {
+        curTiltX += (targetTiltX - curTiltX) * 0.14;
+        curTiltY += (targetTiltY - curTiltY) * 0.14;
+        stage.style.setProperty('--tilt-x', curTiltX.toFixed(4));
+        stage.style.setProperty('--tilt-y', curTiltY.toFixed(4));
+        if (Math.abs(targetTiltX - curTiltX) > 0.002 || Math.abs(targetTiltY - curTiltY) > 0.002) {
+          scrollRAF = requestAnimationFrame(updateScrollVars);
+        }
+      }
+    };
+
+    const scheduleFrame = () => {
+      if (scrollRAF === null) {
+        scrollRAF = requestAnimationFrame(updateScrollVars);
+      }
+    };
+
+    window.addEventListener('scroll', scheduleFrame, { passive: true });
+    stage?.addEventListener('pointermove', (e) => {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      targetTiltX = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      targetTiltY = ((e.clientY - rect.top) / rect.height - 0.5) * -2;
+      scheduleFrame();
+    }, { passive: true });
+    stage?.addEventListener('pointerleave', () => {
+      targetTiltX = 0;
+      targetTiltY = 0;
+      scheduleFrame();
+    }, { passive: true });
+
+    updateScrollVars();
   }
 
   public switchTab(tab: AppTab): void {
@@ -650,6 +876,8 @@ class TriageAppUI {
 
     const isFace = mode === 'face';
     this.videoEl.classList.toggle('finger-mode', !isFace);
+    this.cameraPillFrame?.classList.toggle('finger-mode-frame', !isFace);
+    this.clearFaceOverlay();
     this.faceTargetBox.style.display = isFace ? 'block' : 'none';
     this.fingerTargetBox.style.display = isFace ? 'none' : 'flex';
     this.waveformModeLabel.textContent = isFace ? 'Face rPPG' : 'Finger Capillary';
@@ -675,6 +903,7 @@ class TriageAppUI {
       onWaveformSample: (sample: number) => this.handleWaveformSample(sample),
       onQualityDiagnostic: (diag: QualityDiagnostic) => this.handleQualityDiagnostic(diag),
       onLiveTelemetry: (snap: LiveTelemetrySnapshot) => this.handleLiveTelemetry(snap),
+      onFaceLandmarks: (landmarks) => this.renderFaceOverlay(landmarks),
       onScanComplete: (telemetry: VitalsTelemetry) => this.handleScanComplete(telemetry),
       onError: (err: Error) => this.handleError(err),
     });
@@ -777,7 +1006,9 @@ class TriageAppUI {
     this.progressBar.style.width = '0%';
     this.btnPrimaryScan.textContent = 'Initiate Scan';
     this.btnPrimaryScan.classList.remove('scanning');
-    this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+    this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill', 'has-face-mesh');
+    document.getElementById('app-shell')?.classList.remove('is-scanning-active');
+    this.clearFaceOverlay();
     this.clearLowLightVisuals();
     this.syncTorchToggleUi();
     this.stopBreathPacer();
@@ -847,6 +1078,7 @@ class TriageAppUI {
         this.qualityTextEl.textContent = 'Signal: Calibrating';
         this.statusDotEl.className = 'status-dot warning';
         this.cameraStatusText.textContent = 'Calibrating Optical Baseline...';
+        document.getElementById('app-shell')?.classList.add('is-scanning-active');
         this.setCalibratingDisplay();
         if (this.isPacerEnabled) {
           this.startBreathPacer();
@@ -855,6 +1087,7 @@ class TriageAppUI {
       case 'ACQUIRING':
         this.qualityTextEl.textContent = 'Signal: Acquiring';
         this.statusDotEl.className = 'status-dot';
+        document.getElementById('app-shell')?.classList.add('is-scanning-active');
         this.scanStartPerfTime = performance.now();
         this.pulseIconEl?.classList.add('heart-pulse');
         if (this.isPacerEnabled && this.pacerIntervalId === null) {
@@ -872,7 +1105,9 @@ class TriageAppUI {
         this.cameraStatusText.textContent = 'Scan Complete';
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
-        this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+        this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill', 'has-face-mesh');
+        document.getElementById('app-shell')?.classList.remove('is-scanning-active');
+        this.clearFaceOverlay();
         this.clearLowLightVisuals();
         this.syncTorchToggleUi();
         this.stopBreathPacer();
@@ -886,7 +1121,9 @@ class TriageAppUI {
         this.progressBar.style.width = '0%';
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
-        this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+        this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill', 'has-face-mesh');
+        document.getElementById('app-shell')?.classList.remove('is-scanning-active');
+        this.clearFaceOverlay();
         this.clearLowLightVisuals();
         this.syncTorchToggleUi();
         this.stopBreathPacer();
@@ -977,6 +1214,18 @@ class TriageAppUI {
     }
   }
 
+  private setNumericCardValue(el: HTMLElement, unitEl: HTMLElement, valueText: string, unitText: string): void {
+    const changed = el.textContent !== valueText;
+    el.className = 'card-big-num';
+    el.textContent = valueText;
+    unitEl.textContent = unitText;
+    if (changed) {
+      el.classList.remove('value-pop');
+      void el.offsetWidth;
+      el.classList.add('value-pop');
+    }
+  }
+
   private handleLiveTelemetry(snap: LiveTelemetrySnapshot): void {
     if (this.isCalculationFrozen || !snap.isQualityAcceptable) {
       return;
@@ -985,9 +1234,7 @@ class TriageAppUI {
     if (snap.sqiScore !== null) {
       const sqiPct = Math.round(snap.sqiScore * 100);
       this.qualityTextEl.textContent = `Signal Quality: ${sqiPct}%`;
-      this.sqiEl.className = 'card-big-num';
-      this.sqiEl.textContent = `${sqiPct}%`;
-      this.sqiUnitEl.textContent = 'SQI';
+      this.setNumericCardValue(this.sqiEl, this.sqiUnitEl, `${sqiPct}%`, 'SQI');
     } else {
       this.sqiEl.className = 'card-status-text';
       this.sqiEl.textContent = 'Gathering...';
@@ -995,9 +1242,7 @@ class TriageAppUI {
     }
 
     if (snap.heartRateBpm !== null && snap.heartRateBpm > 0) {
-      this.hrEl.className = 'card-big-num';
-      this.hrEl.textContent = Math.round(snap.heartRateBpm).toString();
-      this.hrUnitEl.textContent = 'BPM';
+      this.setNumericCardValue(this.hrEl, this.hrUnitEl, Math.round(snap.heartRateBpm).toString(), 'BPM');
     } else {
       this.hrEl.className = 'card-status-text';
       this.hrEl.textContent = 'Gathering...';
@@ -1005,9 +1250,7 @@ class TriageAppUI {
     }
 
     if (snap.respirationRateRpm !== null && snap.respirationRateRpm > 0) {
-      this.rrEl.className = 'card-big-num';
-      this.rrEl.textContent = Math.round(snap.respirationRateRpm).toString();
-      this.rrUnitEl.textContent = 'RPM';
+      this.setNumericCardValue(this.rrEl, this.rrUnitEl, Math.round(snap.respirationRateRpm).toString(), 'RPM');
     } else {
       this.rrEl.className = 'card-status-text';
       this.rrEl.textContent = 'Gathering...';
@@ -1276,7 +1519,9 @@ class TriageAppUI {
     this.progressBar.style.width = '0%';
     this.btnPrimaryScan.textContent = 'Initiate Scan';
     this.btnPrimaryScan.classList.remove('scanning');
-    this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+    this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill', 'has-face-mesh');
+    document.getElementById('app-shell')?.classList.remove('is-scanning-active');
+    this.clearFaceOverlay();
     this.clearLowLightVisuals();
     this.syncTorchToggleUi();
     this.stopBreathPacer();

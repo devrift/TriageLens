@@ -21,9 +21,31 @@ export interface FaceMeshEngineConfig {
   minTrackingConfidence?: number;
 }
 
+export interface FaceMeshResult extends FaceTrackingResult {
+  landmarks?: Array<{ x: number; y: number }>;
+}
+
 export class FaceMeshEngine {
   // Forehead ROI landmark indices: [10, 67, 109, 297, 338, 9]
   public static readonly FOREHEAD_LANDMARKS = [10, 67, 109, 297, 338, 9] as const;
+
+  // Compact 45-point contour/ROI subset for UI face-mesh overlay (zero per-frame heap allocation):
+  //   0..35 : Face oval clockwise loop starting at forehead top (10)
+  //   36    : Glabella / lower forehead (9)
+  //   37    : Nasion midline (168)
+  //   38    : Right eye outer (33)
+  //   39    : Left eye outer (263)
+  //   40    : Right mouth corner (61)
+  //   41    : Left mouth corner (291)
+  //   42    : Nose tip (1)
+  //   43    : Right eye inner (133)
+  //   44    : Left eye inner (362)
+  public static readonly OVERLAY_LANDMARK_INDICES = [
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
+    397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
+    172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+    9, 168, 33, 263, 61, 291, 1, 133, 362,
+  ] as const;
   private static readonly ROI_SAMPLE_SIZE = 64;
   private static readonly PROBE_SIZE = 16;
 
@@ -49,6 +71,8 @@ export class FaceMeshEngine {
   private enhancedCtx: CanvasRenderingContext2D | null = null;
   private readonly gammaLut: Uint8Array = new Uint8Array(256);
   private lastLutGain: number = -1;
+  private readonly overlayLandmarks: Array<{ x: number; y: number }> =
+    FaceMeshEngine.OVERLAY_LANDMARK_INDICES.map(() => ({ x: 0, y: 0 }));
 
   private isInitialized: boolean = false;
   private isInitializing: boolean = false;
@@ -316,12 +340,28 @@ export class FaceMeshEngine {
     return this.latestResults;
   }
 
+  private populateOverlayLandmarks(landmarks: NormalizedLandmark[]): Array<{ x: number; y: number }> {
+    const indices = FaceMeshEngine.OVERLAY_LANDMARK_INDICES;
+    for (let i = 0; i < indices.length; i++) {
+      const src = landmarks[indices[i]];
+      const dst = this.overlayLandmarks[i];
+      if (src && Number.isFinite(src.x) && Number.isFinite(src.y)) {
+        dst.x = src.x;
+        dst.y = src.y;
+      } else {
+        dst.x = 0;
+        dst.y = 0;
+      }
+    }
+    return this.overlayLandmarks;
+  }
+
   /**
    * Process a single video frame from HTMLVideoElement.
    * Extracts forehead spatial RGB mean and computes FAST bilateral stroke asymmetry.
    * Hardened against unready video streams, MediaPipe crashes, and offline environments.
    */
-  public async processFrame(videoEl: HTMLVideoElement): Promise<FaceTrackingResult | null> {
+  public async processFrame(videoEl: HTMLVideoElement): Promise<FaceMeshResult | null> {
     // 1. Guard against unready video element
     if (
       !videoEl ||
@@ -469,6 +509,7 @@ export class FaceMeshEngine {
 
         const aspectRatio = videoHeight > 0 ? videoWidth / videoHeight : 1.0;
         const asymmetryDelta = FaceMeshEngine.calculateStrokeAsymmetry(landmarks, aspectRatio);
+        const overlaySubset = this.populateOverlayLandmarks(landmarks);
 
         return {
           foreheadRgb: effectiveRgb,
@@ -480,6 +521,7 @@ export class FaceMeshEngine {
           isTrackingValid: !motionDetected && effectiveLuma > 20,
           motionDetected,
           hasLandmarks: true,
+          landmarks: overlaySubset,
         };
       }
 
@@ -491,6 +533,7 @@ export class FaceMeshEngine {
         isTrackingValid: false,
         motionDetected,
         hasLandmarks: true,
+        landmarks: this.populateOverlayLandmarks(landmarks),
       };
     }
 

@@ -40,6 +40,7 @@ export interface TriageCoordinatorCallbacks {
   onWaveformSample?: (sample: number, timestamp: number) => void;
   onQualityDiagnostic?: (diagnostic: QualityDiagnostic) => void;
   onLiveTelemetry?: (snapshot: LiveTelemetrySnapshot) => void;
+  onFaceLandmarks?: (landmarks: Array<{ x: number; y: number }> | null) => void;
   onScanComplete?: (telemetry: VitalsTelemetry) => void;
   onError?: (error: Error) => void;
 }
@@ -112,6 +113,7 @@ export class TriageCoordinator {
   public onWaveformSample: ((sample: number, timestamp: number) => void) | null = null;
   public onQualityDiagnostic: ((diagnostic: QualityDiagnostic) => void) | null = null;
   public onLiveTelemetry: ((snapshot: LiveTelemetrySnapshot) => void) | null = null;
+  public onFaceLandmarks: ((landmarks: Array<{ x: number; y: number }> | null) => void) | null = null;
   public onScanComplete: ((telemetry: VitalsTelemetry) => void) | null = null;
   public onError: ((error: Error) => void) | null = null;
 
@@ -131,6 +133,7 @@ export class TriageCoordinator {
       this.onWaveformSample = callbacks.onWaveformSample ?? null;
       this.onQualityDiagnostic = callbacks.onQualityDiagnostic ?? null;
       this.onLiveTelemetry = callbacks.onLiveTelemetry ?? null;
+      this.onFaceLandmarks = callbacks.onFaceLandmarks ?? null;
       this.onScanComplete = callbacks.onScanComplete ?? null;
       this.onError = callbacks.onError ?? null;
     }
@@ -186,6 +189,7 @@ export class TriageCoordinator {
     if (callbacks.onWaveformSample !== undefined) this.onWaveformSample = callbacks.onWaveformSample;
     if (callbacks.onQualityDiagnostic !== undefined) this.onQualityDiagnostic = callbacks.onQualityDiagnostic;
     if (callbacks.onLiveTelemetry !== undefined) this.onLiveTelemetry = callbacks.onLiveTelemetry;
+    if (callbacks.onFaceLandmarks !== undefined) this.onFaceLandmarks = callbacks.onFaceLandmarks;
     if (callbacks.onScanComplete !== undefined) this.onScanComplete = callbacks.onScanComplete;
     if (callbacks.onError !== undefined) this.onError = callbacks.onError;
   }
@@ -317,6 +321,11 @@ export class TriageCoordinator {
           if (!this.isRunning || this.isDestroyed || sessionId !== this.scanSessionId || !this.attachedVideoEl) {
             return;
           }
+          if (faceResult && faceResult.hasLandmarks && faceResult.landmarks) {
+            this.onFaceLandmarks?.(faceResult.landmarks);
+          } else {
+            this.onFaceLandmarks?.(null);
+          }
           if (faceResult && faceResult.isTrackingValid) {
             r = faceResult.foreheadRgb[0];
             g = faceResult.foreheadRgb[1];
@@ -333,6 +342,7 @@ export class TriageCoordinator {
           }
         }
       } else {
+        this.onFaceLandmarks?.(null);
         if (this.fingerEngine) {
           const fingerResult = this.fingerEngine.sampleFingerFrame(this.attachedVideoEl);
           r = fingerResult.rgb[0];
@@ -822,6 +832,7 @@ export class TriageCoordinator {
     this.cameraManager.stopStream(this.attachedVideoEl ?? undefined);
     this.attachedVideoEl = null;
     this.fingerEngine?.reset?.();
+    this.onFaceLandmarks?.(null);
 
     if (transitionToIdle && this.state !== 'COMPLETE' && this.state !== 'FAILED') {
       this.transitionTo('IDLE');
@@ -861,6 +872,7 @@ export class TriageCoordinator {
     this.onWaveformSample = null;
     this.onQualityDiagnostic = null;
     this.onLiveTelemetry = null;
+    this.onFaceLandmarks = null;
     this.onScanComplete = null;
     this.onError = null;
   }

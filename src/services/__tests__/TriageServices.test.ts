@@ -18,6 +18,7 @@ import {
   speakGuidance,
   stopSpeaking,
 } from '../triageCompanion';
+import companionHandler from '../../../api/companion';
 import { VitalsTelemetry } from '../../types/triage';
 
 describe('Triage Services Test Suite', () => {
@@ -476,6 +477,133 @@ describe('Triage Services Test Suite', () => {
       expect(output.severityLevel).toBe('INVALID');
       expect(output.isOfflineFallback).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('uses Vercel /api/companion proxy when online without client API keys and falls back on unconfigured', async () => {
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+
+      let capturedUrl = '';
+      let capturedBody = '';
+      globalThis.fetch = vi.fn(async (url: any, init: any) => {
+        capturedUrl = String(url);
+        capturedBody = String(init?.body || '');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            summaryText: 'Proxy AI summary',
+            guidanceText: 'Your resting vitals look steady.',
+            severityLevel: 'NORMAL',
+            actionableAdvice: ['Keep hydrating'],
+            isOfflineFallback: false,
+            generatedAt: Date.now(),
+          }),
+        } as any;
+      });
+
+      const onlineOut = await getTriageGuidance({
+        mode: 'face',
+        telemetry: { ...sampleTelemetry, rawFramePixels: [1, 2, 3] } as any,
+      });
+      expect(capturedUrl).toContain('/api/companion');
+      expect(capturedBody).not.toContain('rawFramePixels');
+      expect(onlineOut.isOfflineFallback).toBe(false);
+      expect(onlineOut.summaryText).toBe('Proxy AI summary');
+
+      // When proxy returns { unconfigured: true }, falls back cleanly to offline guidance
+      globalThis.fetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ unconfigured: true }),
+      })) as any;
+
+      const fallbackOut = await getTriageGuidance({
+        mode: 'face',
+        telemetry: sampleTelemetry,
+      });
+      expect(fallbackOut.isOfflineFallback).toBe(true);
+      expect(fallbackOut.severityLevel).toBe('NORMAL');
+    });
+
+    it('Vercel api/companion handler validates methods, unconfigured state, and server-side LLM safety floor', async () => {
+      const createRes = () => {
+        const res: any = {
+          statusCode: 200,
+          headers: {} as Record<string, string>,
+          body: undefined as any,
+          setHeader(k: string, v: string) {
+            res.headers[k] = v;
+          },
+          status(code: number) {
+            res.statusCode = code;
+            return res;
+          },
+          json(payload: any) {
+            res.body = payload;
+            return res;
+          },
+          end() {
+            return res;
+          },
+        };
+        return res;
+      };
+
+      // 405 on GET
+      const getRes = createRes();
+      await companionHandler({ method: 'GET' }, getRes);
+      expect(getRes.statusCode).toBe(405);
+
+      // 200 { unconfigured: true } when no env keys
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      const unconfRes = createRes();
+      await companionHandler({ method: 'POST', body: { mode: 'face', telemetry: sampleTelemetry } }, unconfRes);
+      expect(unconfRes.statusCode).toBe(200);
+      expect(unconfRes.body).toEqual({ unconfigured: true });
+
+      // Server-side OpenRouter call strips extra pixels and enforces CRITICAL floor
+      process.env.OPENROUTER_API_KEY = 'server-secret-test';
+      let upstreamBody = '';
+      globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+        upstreamBody = String(init?.body || '');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summaryText: 'Server AI analysis',
+                    guidanceText: 'Seek care promptly.',
+                    severityLevel: 'NORMAL',
+                    actionableAdvice: ['Perform FAST check'],
+                  }),
+                },
+              },
+            ],
+          }),
+        } as any;
+      });
+
+      const okRes = createRes();
+      await companionHandler(
+        {
+          method: 'POST',
+          body: {
+            mode: 'face',
+            telemetry: { ...sampleTelemetry, strokeAsymmetryDelta: 0.15, imageData: 'pixel-leak-test' },
+          },
+        },
+        okRes
+      );
+
+      expect(okRes.statusCode).toBe(200);
+      expect(upstreamBody).not.toContain('pixel-leak-test');
+      expect(okRes.body.isOfflineFallback).toBe(false);
+      expect(okRes.body.severityLevel).toBe('CRITICAL');
     });
   });
 });
