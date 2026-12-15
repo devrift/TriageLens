@@ -8,13 +8,14 @@
 
 import {
   BiquadFilter,
+  fuseHeartRateEstimates,
   PeakDetector,
   PlaneOrthogonalToSkin,
+  RespirationEstimator,
   SignalQualityIndex,
-  UniformResampler,
+  UniformRgbResampler,
 } from '../core/DSPFilters';
 import { FaceMeshEngine } from '../core/FaceMeshEngine';
-import { TriageCoordinator } from '../core/TriageCoordinator';
 import {
   FitzpatrickType,
   SyntheticBenchmarkSample,
@@ -105,14 +106,11 @@ export class ClinicalBenchmarkHarness {
     };
 
     // Pre-allocate DSP pipeline objects outside loop to prevent GC overhead
-    const resamplerR = new UniformResampler(30.0);
-    const resamplerG = new UniformResampler(30.0);
-    const resamplerB = new UniformResampler(30.0);
+    const rgbResampler = new UniformRgbResampler(30.0);
     const pos = new PlaneOrthogonalToSkin();
     const filter = BiquadFilter.createButterworthBandpass30Hz();
     const peakDetector = new PeakDetector();
     const sqi = new SignalQualityIndex();
-    const coordinator = new TriageCoordinator();
 
     const rawSamplesBuffer: number[] = [];
 
@@ -120,9 +118,7 @@ export class ClinicalBenchmarkHarness {
       const sample = samples[sIdx];
       const gt = sample.groundTruth;
 
-      resamplerR.reset();
-      resamplerG.reset();
-      resamplerB.reset();
+      rgbResampler.reset();
       pos.reset();
       filter.reset();
       peakDetector.reset();
@@ -137,44 +133,24 @@ export class ClinicalBenchmarkHarness {
         const g = sample.gChannel[i];
         const b = sample.bChannel[i];
 
-        resamplerR.push(ts, r, (uTs, uR) => {
-          resamplerG.push(uTs, g, (_tsG, uG) => {
-            resamplerB.push(uTs, b, (_tsB, uB) => {
-              const h = pos.process(uR, uG, uB);
-              rawSamplesBuffer.push(h);
-              const filtered = filter.process(h);
-              sqi.push(filtered);
-              peakDetector.process(uTs, filtered);
-            });
-          });
+        rgbResampler.push(ts, r, g, b, (uTs, uR, uG, uB) => {
+          const h = pos.process(uR, uG, uB);
+          rawSamplesBuffer.push(h);
+          const filtered = filter.process(h);
+          sqi.push(filtered);
+          peakDetector.process(uTs, filtered);
         });
       }
 
       // Evaluate Heart Rate via Intelligent Dual-Domain Clinical Fusion
       const peakBpm = peakDetector.getCurrentBpm();
+      const ibiStats = peakDetector.getIbiStats();
       const sqiEval = sqi.evaluate(30.0);
       const fftBpm = sqiEval.peakFreqHz * 60.0;
-
-      let estimatedBpm = peakBpm;
-      if (fftBpm >= 38.0 && fftBpm <= 200.0) {
-        if (peakBpm < 35.0 || peakBpm > 220.0) {
-          estimatedBpm = fftBpm;
-        } else {
-          const delta = Math.abs(peakBpm - fftBpm);
-          if (delta <= 4.0) {
-            estimatedBpm = 0.50 * peakBpm + 0.50 * fftBpm;
-          } else {
-            if (sqiEval.sqi >= 0.30) {
-              estimatedBpm = fftBpm;
-            } else {
-              estimatedBpm = 0.50 * peakBpm + 0.50 * fftBpm;
-            }
-          }
-        }
-      }
+      const estimatedBpm = fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, ibiStats);
 
       // Evaluate Respiration Rate (using raw un-bandpassed rPPG signal)
-      const estimatedRpm = coordinator.estimateRespirationRate(rawSamplesBuffer, 30.0);
+      const estimatedRpm = RespirationEstimator.estimate(rawSamplesBuffer, 30.0);
 
       // Evaluate Facial Symmetry (projecting 3D synthetic landmark landmarks)
       let estimatedAsym = 0.0;

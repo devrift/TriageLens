@@ -47,7 +47,7 @@ html, body {
   background-color: var(--canvas-black);
   color: var(--text-pure);
   font-family: var(--font-stack);
-  width: 100vw;
+  width: 100%;
   min-height: 100vh;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
@@ -181,6 +181,32 @@ html:not(.is-native-app) #app-shell {
 @media (max-width: 820px) {
   .aerium-nav-links {
     display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .landing-page-container {
+    padding: 0 14px;
+  }
+  .aerium-nav-inner {
+    height: 46px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .logo-text {
+    font-size: 11.5px;
+    letter-spacing: 0.08em;
+  }
+  .aerium-nav-actions {
+    gap: 6px;
+  }
+  .aerium-nav-actions .aerium-btn-ghost {
+    display: none;
+  }
+  .aerium-nav-actions .aerium-btn-glow {
+    font-size: 11px;
+    padding: 6px 12px;
+    white-space: nowrap;
   }
 }
 
@@ -704,7 +730,7 @@ html:not(.is-native-app) #app-shell {
 }
 
 .stat-number {
-  font-size: clamp(2.4rem, 4vw, 3.4rem);
+  font-size: clamp(1.9rem, 4vw, 3.4rem);
   font-weight: 600;
   letter-spacing: -0.03em;
   color: var(--text-pure);
@@ -1185,6 +1211,7 @@ html:not(.is-native-app) #app-shell {
 .footer-links-col {
   display: flex;
   gap: 48px;
+  flex-wrap: wrap;
 }
 
 .links-group {
@@ -1273,8 +1300,16 @@ html:not(.is-native-app) #app-shell {
   pointer-events: none;
 }
 
-.liquid-glass-card:active {
+button.liquid-glass-card:active,
+.mode-option-card:active {
   transform: scale(0.975);
+}
+
+@media (hover: hover) {
+  .mode-option-card:hover {
+    border-color: rgba(255, 255, 255, 0.28);
+    background: rgba(255, 255, 255, 0.085);
+  }
 }
 
 /* 2.1 Top Status Bar (Clean Plain Text) */
@@ -1375,6 +1410,7 @@ html:not(.is-native-app) #app-shell {
 
 /* 2.3 Scanner Tab: Pill Camera Frame */
 .camera-pill-container {
+  position: relative;
   display: flex;
   justify-content: center;
   width: 100%;
@@ -1387,13 +1423,44 @@ html:not(.is-native-app) #app-shell {
   aspect-ratio: 2.35 / 1;
   max-height: 156px;
   border-radius: 9999px;
-  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.06) 0%, rgba(11, 11, 15, 0.96) 58%, #040406 100%);
+  background: radial-gradient(circle at 50% 44%, rgba(255, 255, 255, 0.065) 0%, rgba(12, 12, 16, 0.96) 56%, #040406 100%);
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     0 12px 32px rgba(0, 0, 0, 0.65);
   transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.3s ease;
+}
+
+/* Sleek idle optical aperture visual (replaces blank grey video placeholder) */
+.idle-aperture-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 96px;
+  height: 96px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.035) 0%, rgba(0, 0, 0, 0) 70%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.3s ease;
+}
+
+.idle-aperture-core {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.04) 0%, transparent 68%);
+}
+
+.camera-pill-frame.scanning.has-video-frame .idle-aperture-ring {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(1.1);
 }
 
 .camera-pill-frame.scanning {
@@ -1430,6 +1497,7 @@ html:not(.is-native-app) #app-shell {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  background: transparent;
   transform: scaleX(-1);
   opacity: 0;
   visibility: hidden;
@@ -1437,7 +1505,7 @@ html:not(.is-native-app) #app-shell {
   transition: opacity 0.28s ease;
 }
 
-.camera-pill-frame.scanning #camera-preview {
+.camera-pill-frame.scanning.has-video-frame #camera-preview {
   opacity: 1;
   visibility: visible;
 }
@@ -1456,6 +1524,59 @@ html:not(.is-native-app) #app-shell {
   align-items: center;
   padding: 10px 20px;
   background: radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.48) 100%);
+}
+
+/* Floating Camera Controls positioned cleanly outside pill curvature */
+.camera-floating-pill {
+  position: absolute;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background: rgba(14, 14, 18, 0.78);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 16px rgba(0, 0, 0, 0.45);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.torch-pill {
+  top: 2px;
+  left: 2px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.torch-pill:active {
+  transform: scale(0.93);
+}
+
+.torch-pill.active {
+  background: rgba(255, 214, 10, 0.2);
+  border-color: rgba(255, 214, 10, 0.55);
+  color: #ffd60a;
+}
+
+.low-light-pill {
+  bottom: 2px;
+  left: 2px;
+  pointer-events: none;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.low-light-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
 }
 
 .face-reticle {
@@ -1491,6 +1612,7 @@ html:not(.is-native-app) #app-shell {
 .camera-status-pill {
   display: inline-flex;
   align-items: center;
+  max-width: calc(100% - 42px);
   padding: 4px 12px;
   border-radius: 9999px;
   background: rgba(12, 12, 16, 0.72);
@@ -1500,6 +1622,12 @@ html:not(.is-native-app) #app-shell {
   font-size: 11px;
   font-weight: 500;
   color: var(--text-pure);
+}
+
+#camera-status-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .camera-progress-bar {
@@ -1797,6 +1925,7 @@ html:not(.is-native-app) #app-shell {
 .history-header-actions {
   display: flex;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .pill-action-btn {
@@ -1808,12 +1937,28 @@ html:not(.is-native-app) #app-shell {
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, opacity 0.2s ease;
+}
+
+.pill-action-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.pill-action-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
 }
 
 .pill-action-btn.danger {
   background: rgba(255, 69, 58, 0.14);
   border-color: rgba(255, 69, 58, 0.3);
   color: var(--accent-red);
+}
+
+.pill-action-btn.danger.confirming {
+  background: rgba(255, 69, 58, 0.85);
+  border-color: var(--accent-red);
+  color: #ffffff;
 }
 
 .history-tab-list,
@@ -1824,7 +1969,15 @@ html:not(.is-native-app) #app-shell {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-right: 2px;
+  padding: 0 2px 6px 0;
+}
+
+.history-empty-state {
+  text-align: center;
+  color: var(--text-tertiary);
+  padding: 24px 16px;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .history-item {
@@ -1926,7 +2079,9 @@ html:not(.is-native-app) #app-shell {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-width: 240px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 12px;
 }
 
 .setting-name {
@@ -1942,6 +2097,7 @@ html:not(.is-native-app) #app-shell {
 }
 
 .setting-toggle-btn {
+  flex-shrink: 0;
   padding: 6px 14px;
   border-radius: 9999px;
   font-size: 11.5px;
@@ -2029,13 +2185,15 @@ html:not(.is-native-app) #app-shell {
   transform: translateX(-50%);
   width: 100%;
   max-width: 460px;
-  background: rgba(16, 16, 20, 0.88);
+  max-height: 82dvh;
+  overflow-y: auto;
+  background: rgba(16, 16, 20, 0.9);
   backdrop-filter: blur(32px) saturate(180%);
   -webkit-backdrop-filter: blur(32px) saturate(180%);
   border-top: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 26px 26px 0 0;
   box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  padding: 12px 18px 24px 18px;
+  padding: 12px 18px max(24px, env(safe-area-inset-bottom, 24px)) 18px;
   z-index: 60;
   animation: slide-up-drawer 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -2057,18 +2215,28 @@ html:not(.is-native-app) #app-shell {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   margin-bottom: 12px;
+}
+
+.drawer-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 
 .drawer-title {
   font-size: 14px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .drawer-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .btn-icon-pill {
@@ -2083,6 +2251,16 @@ html:not(.is-native-app) #app-shell {
   border-radius: 9999px;
   padding: 4px 9px;
   cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, border-color 0.2s ease;
+}
+
+.btn-icon-pill:active {
+  transform: scale(0.94);
+}
+
+.btn-icon-pill.speaking {
+  background: rgba(10, 132, 255, 0.24);
+  border-color: rgba(10, 132, 255, 0.55);
 }
 
 .severity-pill {
@@ -2090,6 +2268,7 @@ html:not(.is-native-app) #app-shell {
   font-weight: 600;
   padding: 3px 8px;
   border-radius: 9999px;
+  white-space: nowrap;
 }
 .severity-pill.NORMAL { background: rgba(52, 199, 89, 0.15); color: var(--accent-green); border: 1px solid rgba(52, 199, 89, 0.3); }
 .severity-pill.ELEVATED,
@@ -2104,6 +2283,8 @@ html:not(.is-native-app) #app-shell {
   border: none;
   color: var(--text-tertiary);
   font-size: 20px;
+  line-height: 1;
+  padding: 2px 4px;
   cursor: pointer;
 }
 
@@ -2139,9 +2320,12 @@ html:not(.is-native-app) #app-shell {
 /* Breath Coherence Pacer Ring & Drawer Advanced Strips */
 .breath-pacer-ring {
   position: absolute;
-  top: 10px;
-  right: 14px;
-  padding: 4px 11px;
+  top: 2px;
+  right: 2px;
+  min-width: 96px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 10px;
   border-radius: 9999px;
   background: rgba(10, 132, 255, 0.22);
   border: 1px solid rgba(10, 132, 255, 0.55);
@@ -2149,14 +2333,28 @@ html:not(.is-native-app) #app-shell {
   font-size: 10.5px;
   font-weight: 600;
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 0 18px rgba(10, 132, 255, 0.35);
   animation: breath-cycle 10s ease-in-out infinite;
-  z-index: 6;
+  pointer-events: none;
+  z-index: 8;
 }
 
 @keyframes breath-cycle {
-  0%, 100% { transform: scale(0.94); opacity: 0.78; }
-  40% { transform: scale(1.08); opacity: 1; background: rgba(52, 199, 89, 0.26); border-color: rgba(52, 199, 89, 0.6); }
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.82;
+    background: rgba(10, 132, 255, 0.22);
+    border-color: rgba(10, 132, 255, 0.55);
+    box-shadow: 0 0 14px rgba(10, 132, 255, 0.3);
+  }
+  40% {
+    transform: scale(1.06);
+    opacity: 1;
+    background: rgba(52, 199, 89, 0.28);
+    border-color: rgba(52, 199, 89, 0.65);
+    box-shadow: 0 0 20px rgba(52, 199, 89, 0.4);
+  }
 }
 
 .drawer-vitals-strip {
@@ -2533,5 +2731,116 @@ html:not(.is-native-app) #app-shell {
 .modal-primary-btn:hover {
   background: rgba(255, 255, 255, 0.9);
   transform: translateY(-1px);
+}
+
+/* ==========================================================================
+   2.11 Liquid Glass Hover Polish, Compact Mobile Breakpoints & Reduced Motion
+   ========================================================================== */
+@media (hover: hover) {
+  .dock-tab-btn:not(.active):hover {
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .pill-action-btn:hover:not(:disabled),
+  .btn-icon-pill:hover,
+  .secondary-insight-pill:hover,
+  .setting-toggle-btn:not(.active):hover,
+  .ctx-chip:not(.active):hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .primary-scan-pill:not(.scanning):hover {
+    box-shadow: 0 8px 28px rgba(255, 255, 255, 0.28);
+    transform: translateY(-1px);
+  }
+}
+
+/* Narrow viewports (e.g. 360x720) */
+@media (max-width: 390px) {
+  .app-viewport {
+    padding: env(safe-area-inset-top, 8px) 12px env(safe-area-inset-bottom, 10px) 12px;
+    gap: 6px;
+  }
+  .quality-pill {
+    padding: 4px 10px;
+    font-size: 11px;
+    max-width: 205px;
+  }
+  #quality-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card-big-num {
+    font-size: 18.5px;
+  }
+  .card-status-text {
+    font-size: 14px;
+  }
+  .glass-sheet-drawer {
+    padding: 12px 14px max(20px, env(safe-area-inset-bottom, 20px)) 14px;
+  }
+  .drawer-title {
+    font-size: 13px;
+  }
+  .btn-icon-pill {
+    padding: 4px 8px;
+    font-size: 10.5px;
+  }
+}
+
+/* Compact height viewports (e.g. mobile browser address bar active) */
+@media (max-height: 690px) {
+  .app-viewport {
+    gap: 6px;
+  }
+  .tab-view {
+    gap: 7px;
+  }
+  .camera-pill-frame {
+    max-height: 122px;
+  }
+  .face-reticle {
+    width: 64px;
+    height: 70px;
+  }
+  .waveform-grid-wrapper {
+    height: 62px;
+  }
+  .metric-cards-grid {
+    gap: 6px;
+  }
+  .metric-cards-grid .liquid-glass-card {
+    padding: 6px 10px;
+    min-height: 52px;
+    border-radius: 16px;
+  }
+  .primary-scan-pill,
+  .secondary-insight-pill {
+    height: 38px;
+  }
+  .liquid-dock {
+    height: 54px;
+  }
+  .dock-tab-btn {
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-view.active,
+  .tab-view.active .liquid-glass-card,
+  .camera-pill-frame.scanning .face-reticle,
+  .card-icon.heart-pulse,
+  .breath-pacer-ring,
+  .glass-sheet-drawer,
+  .glass-modal-backdrop,
+  .download-progress-fill,
+  .logo-pulse-dot {
+    animation: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
 }
 

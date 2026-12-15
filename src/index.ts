@@ -46,8 +46,12 @@ export {
   deleteSession,
   clearSessions,
   compareWithBaseline,
+  computeBaselineStats,
+  exportSessionsToJson,
+  exportSessionsToCsv,
   TRIAGE_STORAGE_KEY,
   MAX_STORED_SESSIONS,
+  type BaselineStats,
 } from './services/triageStore';
 
 // AI Triage Companion & Offline Fallback

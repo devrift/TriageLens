@@ -25,6 +25,13 @@ export class CameraStreamManager {
   private torchSupported: boolean = false;
   private activeRequestId: number = 0;
   private inFlightAcquire: Promise<MediaStream> | null = null;
+  private inFlightMeta: {
+    facingMode: 'user' | 'environment';
+    width: number;
+    height: number;
+    videoEl: HTMLVideoElement;
+    requestId: number;
+  } | null = null;
   private activeFacingMode: 'user' | 'environment' | null = null;
   private activeResolution: { width: number; height: number } | null = null;
 
@@ -35,9 +42,12 @@ export class CameraStreamManager {
     videoEl: HTMLVideoElement,
     resolution: { width: number; height: number } = { width: 640, height: 480 }
   ): Promise<MediaStream> {
+    const existingTrack = this.currentStream?.getVideoTracks()[0];
     if (
       this.currentStream &&
       this.currentStream.active &&
+      existingTrack &&
+      existingTrack.readyState !== 'ended' &&
       this.activeFacingMode === 'user' &&
       this.attachedVideoEl === videoEl &&
       this.activeResolution?.width === resolution.width &&
@@ -66,9 +76,12 @@ export class CameraStreamManager {
     videoEl: HTMLVideoElement,
     resolution: { width: number; height: number } = { width: 320, height: 240 }
   ): Promise<MediaStream> {
+    const existingTrack = this.currentStream?.getVideoTracks()[0];
     if (
       this.currentStream &&
       this.currentStream.active &&
+      existingTrack &&
+      existingTrack.readyState !== 'ended' &&
       this.activeFacingMode === 'environment' &&
       this.attachedVideoEl === videoEl &&
       this.activeResolution?.width === resolution.width &&
@@ -100,18 +113,28 @@ export class CameraStreamManager {
     facingMode: 'user' | 'environment',
     resolution: { width: number; height: number }
   ): Promise<MediaStream> {
-    // If an acquisition with matching parameters is already in flight, await it
+    // Coalesce only when an identical active request is already in flight
     if (
       this.inFlightAcquire &&
-      this.activeFacingMode === facingMode &&
-      this.activeResolution?.width === resolution.width
+      this.inFlightMeta &&
+      this.inFlightMeta.requestId === this.activeRequestId &&
+      this.inFlightMeta.facingMode === facingMode &&
+      this.inFlightMeta.width === resolution.width &&
+      this.inFlightMeta.height === resolution.height &&
+      this.inFlightMeta.videoEl === videoEl
     ) {
       return this.inFlightAcquire;
     }
 
     const requestId = ++this.activeRequestId;
-    this.activeFacingMode = facingMode;
-    this.activeResolution = resolution;
+    const meta = {
+      facingMode,
+      width: resolution.width,
+      height: resolution.height,
+      videoEl,
+      requestId,
+    };
+    this.inFlightMeta = meta;
 
     const acquirePromise: Promise<MediaStream> = (async (): Promise<MediaStream> => {
       // Release previous stream WITHOUT bumping activeRequestId so we don't invalidate ourselves
@@ -123,12 +146,21 @@ export class CameraStreamManager {
 
       let stream: MediaStream;
       try {
-        stream = await this.getUserMediaWithFallback(constraints, facingMode);
+        stream = await this.getUserMediaWithFallback(constraints, facingMode, resolution, requestId);
       } catch (err: any) {
+        // If superseded by a newer stream request, hand off cleanly without throwing a race crash
+        if (requestId !== this.activeRequestId) {
+          if (this.inFlightAcquire && this.inFlightMeta && this.inFlightMeta.requestId !== requestId) {
+            return this.inFlightAcquire;
+          }
+          if (this.currentStream && this.currentStream.active) {
+            return this.currentStream;
+          }
+        }
         if (err instanceof CameraStreamError) {
           throw err;
         }
-        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError' || err?.name === 'SecurityError') {
           throw new CameraStreamError('CAMERA_PERMISSION_DENIED', 'Camera access was denied by the user or security policy.');
         } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
           throw new CameraStreamError('CAMERA_NOT_FOUND', 'Requested camera device was not found on this hardware.');
@@ -136,33 +168,80 @@ export class CameraStreamManager {
         throw new CameraStreamError('CAMERA_ERROR', err?.message || 'Failed to acquire camera stream.');
       }
 
-      // Race condition check: if a newer request was issued while waiting for getUserMedia,
-      // silently discard this obsolete stream without bubbling an error to UI.
+      // Race condition check: if a newer request or stopStream() superseded us,
+      // dispose this obsolete stream cleanly without throwing or mutating state.
       if (requestId !== this.activeRequestId) {
-        stream.getTracks().forEach((t) => t.stop());
+        this.disposeStreamTracks(stream);
+        if (this.inFlightAcquire && this.inFlightMeta && this.inFlightMeta.requestId !== requestId) {
+          return this.inFlightAcquire;
+        }
         if (this.currentStream && this.currentStream.active) {
           return this.currentStream;
         }
         return stream;
       }
 
-      const videoTrack = stream.getVideoTracks()[0];
+      let videoTrack = stream.getVideoTracks()[0];
       if (!videoTrack) {
+        this.disposeStreamTracks(stream);
         throw new CameraStreamError('CAMERA_NOT_FOUND', 'MediaStream contains no video tracks.');
       }
 
-      const caps = typeof videoTrack.getCapabilities === 'function'
+      let caps = typeof videoTrack.getCapabilities === 'function'
         ? (videoTrack.getCapabilities() as any)
         : null;
       this.torchSupported = Boolean(caps && caps.torch);
+
+      // Multi-camera rear lens guard: if finger mode landed on a rear macro/ultrawide lens
+      // without torch while another rear camera exists, probe the main rear camera once.
+      if (attemptTorch && !this.torchSupported && requestId === this.activeRequestId) {
+        const betterRear = await this.tryUpgradeToMainRearWithTorch(stream, videoTrack, resolution, requestId);
+        if (requestId !== this.activeRequestId) {
+          this.disposeStreamTracks(betterRear ?? stream);
+          if (this.inFlightAcquire && this.inFlightMeta && this.inFlightMeta.requestId !== requestId) {
+            return this.inFlightAcquire;
+          }
+          if (this.currentStream && this.currentStream.active) {
+            return this.currentStream;
+          }
+          return betterRear ?? stream;
+        }
+        if (betterRear) {
+          stream = betterRear;
+          videoTrack = stream.getVideoTracks()[0];
+          caps = videoTrack && typeof videoTrack.getCapabilities === 'function'
+            ? (videoTrack.getCapabilities() as any)
+            : null;
+          this.torchSupported = Boolean(caps && caps.torch);
+        }
+      }
+
+      if (!videoTrack || videoTrack.readyState === 'ended') {
+        this.disposeStreamTracks(stream);
+        throw new CameraStreamError('CAMERA_ERROR', 'Camera track ended before stream startup completed.');
+      }
 
       if (attemptTorch) {
         await this.applyTorchSafely(videoTrack);
         await this.applyFingerExposureControl(videoTrack, 0.38);
       }
 
+      // Re-check superseding after async torch/exposure constraint calls
+      if (requestId !== this.activeRequestId) {
+        this.disposeStreamTracks(stream);
+        if (this.inFlightAcquire && this.inFlightMeta && this.inFlightMeta.requestId !== requestId) {
+          return this.inFlightAcquire;
+        }
+        if (this.currentStream && this.currentStream.active) {
+          return this.currentStream;
+        }
+        return stream;
+      }
+
       this.currentStream = stream;
       this.attachedVideoEl = videoEl;
+      this.activeFacingMode = facingMode;
+      this.activeResolution = resolution;
 
       videoEl.srcObject = stream;
       videoEl.playsInline = true;
@@ -185,6 +264,22 @@ export class CameraStreamManager {
         // Autoplay can be subject to user gesture policies in some browsers
       }
 
+      // Final check in case stopStream/switch occurred while waiting for videoEl.play()
+      if (requestId !== this.activeRequestId) {
+        if (this.currentStream === stream) {
+          this.releaseActiveStream(videoEl);
+        } else {
+          this.disposeStreamTracks(stream);
+        }
+        if (this.inFlightAcquire && this.inFlightMeta && this.inFlightMeta.requestId !== requestId) {
+          return this.inFlightAcquire;
+        }
+        if (this.currentStream && this.currentStream.active) {
+          return this.currentStream;
+        }
+        return stream;
+      }
+
       return stream;
     })();
 
@@ -194,8 +289,30 @@ export class CameraStreamManager {
     } finally {
       if (this.inFlightAcquire === acquirePromise) {
         this.inFlightAcquire = null;
+        this.inFlightMeta = null;
       }
     }
+  }
+
+  private disposeStreamTracks(stream: MediaStream | null | undefined): void {
+    if (!stream || typeof stream.getTracks !== 'function') return;
+    const tracks = stream.getTracks();
+    for (let i = 0; i < tracks.length; i++) {
+      const track = tracks[i];
+      if (typeof track.applyConstraints === 'function') {
+        try {
+          track.applyConstraints({ advanced: [{ torch: false } as any] }).catch(() => {});
+        } catch {}
+      }
+      try {
+        track.stop();
+      } catch {}
+    }
+  }
+
+  private isPermissionError(err: any): boolean {
+    const name = err?.name;
+    return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError';
   }
 
   private async getUserMediaWithTimeout(
@@ -203,11 +320,26 @@ export class CameraStreamManager {
     timeoutMs: number
   ): Promise<MediaStream> {
     let timerId: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+
+    const gumPromise = navigator.mediaDevices.getUserMedia(constraints).then(
+      (stream) => {
+        if (timedOut) {
+          // Prevent background hardware leak if getUserMedia resolved after timeout
+          this.disposeStreamTracks(stream);
+        }
+        return stream;
+      }
+    );
+    // Avoid unhandled rejection if timeout fires first and gumPromise rejects later
+    gumPromise.catch(() => {});
+
     try {
       return await Promise.race([
-        navigator.mediaDevices.getUserMedia(constraints),
+        gumPromise,
         new Promise<never>((_, reject) => {
           timerId = setTimeout(() => {
+            timedOut = true;
             reject(new CameraStreamError('CAMERA_ERROR', 'Camera startup timed out. Check permissions or close other camera apps.'));
           }, timeoutMs);
         }),
@@ -219,27 +351,186 @@ export class CameraStreamManager {
     }
   }
 
+  private async enumerateRankedVideoDevices(facingMode: 'user' | 'environment'): Promise<MediaDeviceInfo[]> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return [];
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter((d) => d.kind === 'videoinput' && Boolean(d.deviceId));
+      if (videoInputs.length === 0) return [];
+
+      const scoreDevice = (d: MediaDeviceInfo): number => {
+        const label = (d.label || '').toLowerCase();
+        const caps = typeof (d as any).getCapabilities === 'function' ? (d as any).getCapabilities() : null;
+        const capFacing = Array.isArray(caps?.facingMode) ? caps.facingMode : [];
+
+        let score = 0;
+        if (facingMode === 'environment') {
+          if (capFacing.includes('environment')) score += 12;
+          if (capFacing.includes('user')) score -= 12;
+          if (/back|rear|environment|camera2 0|main/.test(label)) score += 10;
+          if (/front|user|face|selfie/.test(label)) score -= 12;
+          if (/ultra.?wide|wide.?angle|macro|tele|depth|tof|\bir\b|infrared|virtual|obs/.test(label)) score -= 8;
+        } else {
+          if (capFacing.includes('user')) score += 12;
+          if (capFacing.includes('environment')) score -= 12;
+          if (/front|user|face|selfie|webcam|integrated|facetime|hd camera/.test(label)) score += 10;
+          if (/back|rear|environment/.test(label)) score -= 12;
+          if (/\bir\b|infrared|depth|tof|virtual|obs/.test(label)) score -= 8;
+        }
+        return score;
+      };
+
+      return [...videoInputs].sort((a, b) => scoreDevice(b) - scoreDevice(a));
+    } catch {
+      return [];
+    }
+  }
+
+  private async tryUpgradeToMainRearWithTorch(
+    currentStream: MediaStream,
+    currentTrack: MediaStreamTrack,
+    resolution: { width: number; height: number },
+    requestId: number
+  ): Promise<MediaStream | null> {
+    const devices = await this.enumerateRankedVideoDevices('environment');
+    if (requestId !== this.activeRequestId || devices.length < 2) {
+      return null;
+    }
+
+    const currentSettings = typeof currentTrack.getSettings === 'function' ? currentTrack.getSettings() : null;
+    const currentDeviceId = currentSettings?.deviceId;
+    const rearCandidates = devices.filter((d) => {
+      const label = (d.label || '').toLowerCase();
+      const isRear = /back|rear|environment|camera2/.test(label);
+      const isAux = /ultra.?wide|wide.?angle|macro|tele|depth|tof|\bir\b|infrared/.test(label);
+      return isRear && !isAux && d.deviceId !== currentDeviceId;
+    });
+
+    if (rearCandidates.length === 0) {
+      return null;
+    }
+
+    // Stop current rear track before opening alternate rear camera to avoid Android single-ISP conflicts
+    this.disposeStreamTracks(currentStream);
+    for (let i = 0; i < Math.min(2, rearCandidates.length); i++) {
+      if (requestId !== this.activeRequestId) return null;
+      try {
+        const candidateStream = await this.getUserMediaWithTimeout(
+          {
+            audio: false,
+            video: {
+              deviceId: { exact: rearCandidates[i].deviceId },
+              width: { ideal: resolution.width },
+              height: { ideal: resolution.height },
+              frameRate: { ideal: 30 },
+            },
+          },
+          5000
+        );
+        const candidateTrack = candidateStream.getVideoTracks()[0];
+        const caps = candidateTrack && typeof candidateTrack.getCapabilities === 'function'
+          ? (candidateTrack.getCapabilities() as any)
+          : null;
+        if (caps && caps.torch) {
+          return candidateStream;
+        }
+        this.disposeStreamTracks(candidateStream);
+      } catch {
+        // Continue to next rear candidate
+      }
+    }
+
+    // Restore original/default rear stream if alternate candidates lacked torch
+    if (requestId === this.activeRequestId) {
+      if (currentDeviceId) {
+        try {
+          return await this.getUserMediaWithTimeout(
+            {
+              audio: false,
+              video: {
+                deviceId: { exact: currentDeviceId },
+                width: { ideal: resolution.width },
+                height: { ideal: resolution.height },
+              },
+            },
+            5000
+          );
+        } catch {}
+      }
+      try {
+        return await this.getUserMediaWithTimeout({ audio: false, video: { facingMode: 'environment' } }, 5000);
+      } catch {
+        try {
+          return await this.getUserMediaWithTimeout({ audio: false, video: true }, 5000);
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
   private async getUserMediaWithFallback(
     primaryConstraints: MediaStreamConstraints,
-    facingMode: 'user' | 'environment'
+    facingMode: 'user' | 'environment',
+    resolution: { width: number; height: number },
+    requestId: number
   ): Promise<MediaStream> {
     try {
       return await this.getUserMediaWithTimeout(primaryConstraints, 9000);
     } catch (err: any) {
-      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+      if (this.isPermissionError(err) || requestId !== this.activeRequestId) {
         throw err;
       }
-      // Retry with relaxed constraints for compatibility on older Android WebViews
+      // Retry with relaxed facingMode constraints for compatibility on older Android WebViews
       try {
         return await this.getUserMediaWithTimeout(
           { audio: false, video: { facingMode } },
-          7000
+          6000
         );
       } catch (err2: any) {
-        if (err2?.name === 'NotAllowedError' || err2?.name === 'PermissionDeniedError') {
+        if (this.isPermissionError(err2) || requestId !== this.activeRequestId) {
           throw err2;
         }
-        return await this.getUserMediaWithTimeout({ audio: false, video: true }, 7000);
+
+        // Camera enumeration fallback for laptops / multi-camera phones when facingMode fails
+        const rankedDevices = await this.enumerateRankedVideoDevices(facingMode);
+        for (let i = 0; i < Math.min(3, rankedDevices.length); i++) {
+          if (requestId !== this.activeRequestId) {
+            throw err2;
+          }
+          const dev = rankedDevices[i];
+          try {
+            return await this.getUserMediaWithTimeout(
+              {
+                audio: false,
+                video: {
+                  deviceId: { exact: dev.deviceId },
+                  width: { ideal: resolution.width },
+                  height: { ideal: resolution.height },
+                },
+              },
+              5000
+            );
+          } catch (devErr: any) {
+            if (this.isPermissionError(devErr)) throw devErr;
+            try {
+              return await this.getUserMediaWithTimeout(
+                { audio: false, video: { deviceId: { exact: dev.deviceId } } },
+                5000
+              );
+            } catch (devErr2: any) {
+              if (this.isPermissionError(devErr2)) throw devErr2;
+            }
+          }
+        }
+
+        if (requestId !== this.activeRequestId) {
+          throw err2;
+        }
+        return await this.getUserMediaWithTimeout({ audio: false, video: true }, 6000);
       }
     }
   }
@@ -248,6 +539,12 @@ export class CameraStreamManager {
    * Inspect track capabilities and engage torch if supported, gracefully handling errors.
    */
   public async applyTorchSafely(videoTrack: MediaStreamTrack, enable: boolean = true): Promise<boolean> {
+    if (!videoTrack || videoTrack.readyState === 'ended' || typeof videoTrack.applyConstraints !== 'function') {
+      this.torchSupported = false;
+      this.isTorchActive = false;
+      return false;
+    }
+
     const capabilities = typeof videoTrack.getCapabilities === 'function'
       ? (videoTrack.getCapabilities() as any)
       : null;
@@ -273,8 +570,26 @@ export class CameraStreamManager {
   public async setTorch(enable: boolean): Promise<boolean> {
     if (!this.currentStream) return false;
     const track = this.currentStream.getVideoTracks()[0];
-    if (!track) return false;
+    if (!track || track.readyState === 'ended') return false;
     return this.applyTorchSafely(track, enable);
+  }
+
+  private snapExposureCompensation(caps: any, desiredEv: number): number | null {
+    const exp = caps?.exposureCompensation;
+    if (!exp || typeof exp.min !== 'number' || !Number.isFinite(exp.min)) {
+      return null;
+    }
+    const min = exp.min;
+    const max = typeof exp.max === 'number' && Number.isFinite(exp.max) ? exp.max : 0;
+    if (max < min) return null;
+
+    let clamped = Math.max(min, Math.min(max, desiredEv));
+    const step = typeof exp.step === 'number' && Number.isFinite(exp.step) && exp.step > 0 ? exp.step : 0;
+    if (step > 0) {
+      clamped = min + Math.round((clamped - min) / step) * step;
+      clamped = Math.max(min, Math.min(max, Number(clamped.toFixed(4))));
+    }
+    return clamped;
   }
 
   /**
@@ -282,7 +597,12 @@ export class CameraStreamManager {
    * does not overexpose tissue into pure clipped white (255, 255, 255).
    */
   public async applyFingerExposureControl(videoTrack: MediaStreamTrack, evNormalized: number = 0.2): Promise<boolean> {
-    if (!videoTrack || typeof videoTrack.getCapabilities !== 'function' || typeof videoTrack.applyConstraints !== 'function') {
+    if (
+      !videoTrack ||
+      videoTrack.readyState === 'ended' ||
+      typeof videoTrack.getCapabilities !== 'function' ||
+      typeof videoTrack.applyConstraints !== 'function'
+    ) {
       return false;
     }
 
@@ -292,7 +612,8 @@ export class CameraStreamManager {
         const min = caps.exposureCompensation.min;
         const max = typeof caps.exposureCompensation.max === 'number' ? caps.exposureCompensation.max : 0;
         const targetEv = min + (max - min) * Math.max(0, Math.min(0.45, evNormalized));
-        const clampedEv = Math.min(0, targetEv);
+        const clampedEv = this.snapExposureCompensation(caps, Math.min(0, targetEv));
+        if (clampedEv === null) return false;
         await videoTrack.applyConstraints({
           advanced: [{ exposureCompensation: clampedEv } as any],
         });
@@ -307,21 +628,27 @@ export class CameraStreamManager {
   public async reduceExposureForWhiteout(): Promise<boolean> {
     if (!this.currentStream) return false;
     const track = this.currentStream.getVideoTracks()[0];
-    if (!track) return false;
+    if (!track || track.readyState === 'ended') return false;
     return this.applyFingerExposureControl(track, 0.22);
   }
 
   public async restoreNeutralExposure(): Promise<boolean> {
     if (!this.currentStream) return false;
     const track = this.currentStream.getVideoTracks()[0];
-    if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
+    if (
+      !track ||
+      track.readyState === 'ended' ||
+      typeof track.getCapabilities !== 'function' ||
+      typeof track.applyConstraints !== 'function'
+    ) {
       return false;
     }
     try {
       const caps = track.getCapabilities() as any;
-      if (caps && caps.exposureCompensation) {
+      const neutralEv = this.snapExposureCompensation(caps, 0);
+      if (neutralEv !== null) {
         await track.applyConstraints({
-          advanced: [{ exposureCompensation: 0 } as any],
+          advanced: [{ exposureCompensation: neutralEv } as any],
         });
         return true;
       }
@@ -338,18 +665,23 @@ export class CameraStreamManager {
   public async applyLowLightExposureBoost(boostFraction: number = 0.65): Promise<boolean> {
     if (!this.currentStream) return false;
     const track = this.currentStream.getVideoTracks()[0];
-    if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
+    if (
+      !track ||
+      track.readyState === 'ended' ||
+      typeof track.getCapabilities !== 'function' ||
+      typeof track.applyConstraints !== 'function'
+    ) {
       return false;
     }
 
     try {
       const caps = track.getCapabilities() as any;
       if (caps && caps.exposureCompensation && typeof caps.exposureCompensation.max === 'number') {
-        const min = typeof caps.exposureCompensation.min === 'number' ? caps.exposureCompensation.min : 0;
         const max = caps.exposureCompensation.max;
         if (max > 0) {
           const clampedFrac = Math.max(0.1, Math.min(1.0, boostFraction));
-          const targetComp = Math.max(min, Math.min(max, max * clampedFrac));
+          const targetComp = this.snapExposureCompensation(caps, max * clampedFrac);
+          if (targetComp === null) return false;
           await track.applyConstraints({
             advanced: [{ exposureCompensation: targetComp } as any],
           });
@@ -372,36 +704,37 @@ export class CameraStreamManager {
 
   private releaseActiveStream(videoEl?: HTMLVideoElement): void {
     if (this.currentStream) {
-      const tracks = this.currentStream.getTracks();
-      for (let i = 0; i < tracks.length; i++) {
-        const track = tracks[i];
-        if (this.isTorchActive && typeof track.applyConstraints === 'function') {
-          try {
-            track.applyConstraints({ advanced: [{ torch: false } as any] }).catch(() => {});
-          } catch {}
-        }
-        track.stop();
-      }
+      this.disposeStreamTracks(this.currentStream);
       this.currentStream = null;
     }
 
     if (videoEl) {
+      if (typeof videoEl.pause === 'function') {
+        try { videoEl.pause(); } catch {}
+      }
       videoEl.srcObject = null;
     }
 
     if (this.attachedVideoEl) {
+      if (typeof this.attachedVideoEl.pause === 'function') {
+        try { this.attachedVideoEl.pause(); } catch {}
+      }
       this.attachedVideoEl.srcObject = null;
       this.attachedVideoEl = null;
     }
 
     this.isTorchActive = false;
+    this.torchSupported = false;
+    this.activeFacingMode = null;
+    this.activeResolution = null;
   }
 
   public getDiagnostics(): CameraDiagnostics {
     const track = this.currentStream?.getVideoTracks()[0];
     const settings = track && typeof track.getSettings === 'function' ? track.getSettings() : null;
+    const isLive = Boolean(this.currentStream && this.currentStream.active && (!track || track.readyState !== 'ended'));
     return {
-      active: Boolean(this.currentStream && this.currentStream.active),
+      active: isLive,
       facingMode: this.activeFacingMode,
       width: settings?.width ?? this.activeResolution?.width ?? 0,
       height: settings?.height ?? this.activeResolution?.height ?? 0,

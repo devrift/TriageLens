@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   saveSession,
   listSessions,
@@ -7,6 +7,10 @@ import {
   deleteSession,
   clearSessions,
   compareWithBaseline,
+  computeBaselineStats,
+  exportSessionsToJson,
+  exportSessionsToCsv,
+  TRIAGE_STORAGE_KEY,
 } from '../triageStore';
 import {
   generateOfflineGuidance,
@@ -169,14 +173,40 @@ describe('Triage Services Test Suite', () => {
     });
 
     it('getTriageGuidance returns deterministic output without throwing when offline or unconfigured', async () => {
-      const output = await getTriageGuidance({
-        mode: 'face',
-        telemetry: sampleTelemetry,
-      });
+      const originalNavigator = globalThis.navigator;
+      const originalFetch = globalThis.fetch;
+      const origOpenRouter = process.env.OPENROUTER_API_KEY;
+      const origGemini = process.env.GEMINI_API_KEY;
 
-      expect(output).toBeDefined();
-      expect(output.summaryText).toBeDefined();
-      expect(['NORMAL', 'ELEVATED', 'CRITICAL', 'INVALID']).toContain(output.severityLevel);
+      try {
+        delete process.env.OPENROUTER_API_KEY;
+        delete process.env.GEMINI_API_KEY;
+        Object.defineProperty(globalThis, 'navigator', {
+          value: { onLine: false },
+          configurable: true,
+        });
+        const fetchSpy = vi.fn();
+        globalThis.fetch = fetchSpy as any;
+
+        const output = await getTriageGuidance({
+          mode: 'face',
+          telemetry: sampleTelemetry,
+        });
+
+        expect(output).toBeDefined();
+        expect(output.summaryText).toBeDefined();
+        expect(output.isOfflineFallback).toBe(true);
+        expect(['NORMAL', 'ELEVATED', 'CRITICAL', 'INVALID']).toContain(output.severityLevel);
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: originalNavigator,
+          configurable: true,
+        });
+        globalThis.fetch = originalFetch;
+        if (origOpenRouter !== undefined) process.env.OPENROUTER_API_KEY = origOpenRouter;
+        if (origGemini !== undefined) process.env.GEMINI_API_KEY = origGemini;
+      }
     });
 
     it('speakGuidance resolves safely without throwing when speechSynthesis is unavailable in headless test environment', async () => {
@@ -222,6 +252,230 @@ describe('Triage Services Test Suite', () => {
       // Restore
       (globalThis as any).window = originalWindow;
       delete (globalThis as any).SpeechSynthesisUtterance;
+    });
+  });
+
+  describe('triageStore: Resilience, Quota Handling, Baseline Stats & Exports', () => {
+    const originalWindow = globalThis.window;
+
+    afterEach(() => {
+      if (originalWindow !== undefined) {
+        (globalThis as any).window = originalWindow;
+      } else {
+        delete (globalThis as any).window;
+      }
+      clearSessions();
+    });
+
+    it('filters out corrupted JSON entries and handles malformed storage payloads', () => {
+      const storeMap = new Map<string, string>();
+      storeMap.set(
+        TRIAGE_STORAGE_KEY,
+        JSON.stringify([
+          null,
+          { id: '', mode: 'face', timestamp: 1700000000000, telemetry: sampleTelemetry },
+          { id: 'bad-mode', mode: 'ear', timestamp: 1700000000000, telemetry: sampleTelemetry },
+          { id: 'bad-hr', mode: 'face', timestamp: 1700000000000, telemetry: { ...sampleTelemetry, heartRateBpm: 'NaN' } },
+          { id: 'good-1', mode: 'face', timestamp: 1700000000000, telemetry: sampleTelemetry, durationMs: 15000, qualitySummary: { averageSqi: 0.9, averageLuma: 120, acceptableRate: 1 } },
+        ])
+      );
+      (globalThis as any).window = {
+        localStorage: {
+          getItem: (k: string) => storeMap.get(k) ?? null,
+          setItem: (k: string, v: string) => storeMap.set(k, v),
+          removeItem: (k: string) => storeMap.delete(k),
+        },
+      };
+
+      const valid = listSessions();
+      expect(valid).toHaveLength(1);
+      expect(valid[0].id).toBe('good-1');
+
+      storeMap.set(TRIAGE_STORAGE_KEY, '{corrupt json');
+      expect(listSessions()).toEqual([]);
+
+      storeMap.set(TRIAGE_STORAGE_KEY, JSON.stringify({ notAnArray: true }));
+      expect(listSessions()).toEqual([]);
+    });
+
+    it('trims older records progressively when localStorage throws QuotaExceededError', () => {
+      const storeMap = new Map<string, string>();
+      const existing = Array.from({ length: 30 }, (_, i) => ({
+        id: `old-${i}`,
+        timestamp: 1700000000000 + i,
+        mode: 'face',
+        telemetry: sampleTelemetry,
+        durationMs: 15000,
+        qualitySummary: { averageSqi: 0.9, averageLuma: 120, acceptableRate: 1 },
+      }));
+      storeMap.set(TRIAGE_STORAGE_KEY, JSON.stringify(existing));
+
+      (globalThis as any).window = {
+        localStorage: {
+          getItem: (k: string) => storeMap.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            const parsed = JSON.parse(v);
+            if (Array.isArray(parsed) && parsed.length > 6) {
+              throw new Error('QuotaExceededError');
+            }
+            storeMap.set(k, v);
+          },
+          removeItem: (k: string) => storeMap.delete(k),
+        },
+      };
+
+      const saved = saveSession({ mode: 'finger', telemetry: { ...sampleTelemetry, heartRateBpm: 68 } });
+      const after = listSessions();
+      expect(after[0].id).toBe(saved.id);
+      expect(after.length).toBeLessThanOrEqual(6);
+    });
+
+    it('falls back to memory safely when localStorage rejects all writes', () => {
+      (globalThis as any).window = {
+        localStorage: {
+          getItem: () => null,
+          setItem: () => {
+            throw new Error('QuotaExceededError');
+          },
+          removeItem: () => {},
+        },
+      };
+
+      const saved = saveSession({ mode: 'face', telemetry: sampleTelemetry });
+      const sessions = listSessions();
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].id).toBe(saved.id);
+    });
+
+    it('computes accurate rolling baseline stats ignoring zero/invalid readings', () => {
+      expect(computeBaselineStats([])).toEqual({
+        scanCount: 0,
+        validHeartRateCount: 0,
+        averageHeartRateBpm: null,
+        averageRespirationRateRpm: null,
+        averageSqi: null,
+        averageStrokeAsymmetry: null,
+      });
+
+      saveSession({ mode: 'face', telemetry: { ...sampleTelemetry, heartRateBpm: 60, respirationRateRpm: 14, sqiScore: 0.8, strokeAsymmetryDelta: 0.02 } });
+      saveSession({ mode: 'finger', telemetry: { ...sampleTelemetry, heartRateBpm: 80, respirationRateRpm: 18, sqiScore: 0.9, strokeAsymmetryDelta: 0.04 } });
+      saveSession({ mode: 'face', telemetry: { ...sampleTelemetry, heartRateBpm: 0, respirationRateRpm: 0, sqiScore: 0.2, strokeAsymmetryDelta: 0.0 } });
+
+      const stats = computeBaselineStats();
+      expect(stats.scanCount).toBe(3);
+      expect(stats.validHeartRateCount).toBe(2);
+      expect(stats.averageHeartRateBpm).toBe(70);
+      expect(stats.averageRespirationRateRpm).toBe(16);
+      expect(stats.averageSqi).toBe(0.633);
+      expect(stats.averageStrokeAsymmetry).toBe(0.02);
+    });
+
+    it('exports JSON and RFC-4180 CSV with formula-injection protection', () => {
+      const r1 = saveSession({
+        mode: 'face',
+        telemetry: { ...sampleTelemetry, hrvRmssdMs: 42, crestTimeMs: 145, vascularTone: 'Supple', coherenceScore: 84 },
+        notes: '=CMD("calc"), "quoted"\nline2',
+      });
+
+      const jsonStr = exportSessionsToJson();
+      const parsed = JSON.parse(jsonStr);
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0].id).toBe(r1.id);
+
+      const csv = exportSessionsToCsv();
+      const lines = csv.split('\n');
+      expect(lines[0]).toContain('id,timestamp,isoTime,mode,heartRateBpm');
+      expect(csv).toContain('"\'=CMD(""calc""), ""quoted""');
+      expect(csv).toContain('Supple');
+    });
+  });
+
+  describe('triageCompanion: Context Rules, Safety Floor & Zero-Pixel Network Guard', () => {
+    const originalFetch = globalThis.fetch;
+    const origOpenRouter = process.env.OPENROUTER_API_KEY;
+    const origGemini = process.env.GEMINI_API_KEY;
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+      if (origOpenRouter === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = origOpenRouter;
+      if (origGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = origGemini;
+      vi.restoreAllMocks();
+    });
+
+    it('handles fever, stressed, and zero-RR readings calmly and accurately', () => {
+      const feverOut = generateOfflineGuidance({
+        mode: 'face',
+        patientContext: 'fever',
+        telemetry: { ...sampleTelemetry, heartRateBpm: 112, respirationRateRpm: 0 },
+      });
+      expect(feverOut.severityLevel).toBe('ELEVATED');
+      expect(feverOut.guidanceText).toContain('febrile');
+      expect(feverOut.guidanceText).not.toContain('0 breaths per minute');
+      expect(feverOut.summaryText).toContain('RR N/A');
+
+      const stressedOut = generateOfflineGuidance({
+        mode: 'face',
+        patientContext: 'stressed',
+        telemetry: { ...sampleTelemetry, heartRateBpm: 108 },
+      });
+      expect(stressedOut.severityLevel).toBe('ELEVATED');
+      expect(stressedOut.guidanceText).toContain('stress');
+    });
+
+    it('never transmits raw pixel buffers and enforces CRITICAL safety floor over LLM responses', async () => {
+      process.env.OPENROUTER_API_KEY = 'test-key-never-logged';
+      let capturedBody = '';
+      globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+        capturedBody = String(init?.body || '');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [
+              {
+                message: {
+                  content: '```json\n{"summaryText":"LLM summary","guidanceText":"Calm advice","severityLevel":"NORMAL","actionableAdvice":["Smile check"]}\n```',
+                },
+              },
+            ],
+          }),
+        } as any;
+      });
+
+      const telemetryWithExtra = {
+        ...sampleTelemetry,
+        strokeAsymmetryDelta: 0.14,
+        rawFramePixels: [255, 0, 0],
+        imageData: 'secret-frame',
+      } as any;
+
+      const output = await getTriageGuidance({
+        mode: 'face',
+        telemetry: telemetryWithExtra,
+      });
+
+      expect(capturedBody).not.toContain('rawFramePixels');
+      expect(capturedBody).not.toContain('secret-frame');
+      expect(output.isOfflineFallback).toBe(false);
+      // FAST severe asymmetry must NEVER be downgraded to NORMAL by an LLM
+      expect(output.severityLevel).toBe('CRITICAL');
+    });
+
+    it('short-circuits invalid low-SQI scans without calling external LLM APIs', async () => {
+      process.env.OPENROUTER_API_KEY = 'test-key';
+      const fetchSpy = vi.fn();
+      globalThis.fetch = fetchSpy as any;
+
+      const output = await getTriageGuidance({
+        mode: 'face',
+        telemetry: { ...sampleTelemetry, sqiScore: 0.2 },
+      });
+
+      expect(output.severityLevel).toBe('INVALID');
+      expect(output.isOfflineFallback).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
 });

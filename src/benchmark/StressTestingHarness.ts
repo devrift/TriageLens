@@ -11,16 +11,18 @@
 
 import {
   BiquadFilter,
+  fuseHeartRateEstimates,
   PeakDetector,
   PlaneOrthogonalToSkin,
+  PulseMorphologyAnalyzer,
+  RespirationEstimator,
   SignalQualityIndex,
-  UniformResampler,
+  UniformRgbResampler,
 } from '../core/DSPFilters';
-import { TriageCoordinator } from '../core/TriageCoordinator';
 
 export interface StressTestCaseResult {
   testName: string;
-  category: 'CARDIAC_EXTREME' | 'RESPIRATORY_EXTREME' | 'OPTICAL_LOW_LIGHT' | 'MOTION_RECOVERY';
+  category: 'CARDIAC_EXTREME' | 'RESPIRATORY_EXTREME' | 'OPTICAL_LOW_LIGHT' | 'MOTION_RECOVERY' | 'MORPHOLOGY_COHERENCE';
   groundTruth: number;
   measured: number;
   error: number;
@@ -56,6 +58,15 @@ export class StressTestingHarness {
     // 7. Motion Artifact Dropout & Rapid Convergence Test
     results.push(this.evaluateDropoutRecovery(76.0, 'Signal Dropout & 400ms Re-convergence', 'MOTION_RECOVERY'));
 
+    // 8. Variable 18-30 FPS Mobile Throttling & Jitter
+    results.push(this.evaluateVariableFpsJitter(88.0, 'Variable 18-30 FPS Mobile Jitter', 'MOTION_RECOVERY'));
+
+    // 9. Harsh 50/60 Hz Flash Flicker & Lighting Step Transient
+    results.push(this.evaluateHarshFlashFlicker(92.0, 'Harsh Flash Flicker & Step Shift', 'OPTICAL_LOW_LIGHT'));
+
+    // 10. Pulse Morphology Crest Time & Autonomic Coherence Accuracy
+    results.push(this.evaluateMorphologyAndCoherence());
+
     return results;
   }
 
@@ -73,9 +84,7 @@ export class StressTestingHarness {
     const hrFreq = targetHr / 60.0;
     const rrFreq = targetRr / 60.0;
 
-    const resamplerR = new UniformResampler(fs);
-    const resamplerG = new UniformResampler(fs);
-    const resamplerB = new UniformResampler(fs);
+    const rgbResampler = new UniformRgbResampler(fs);
     const pos = new PlaneOrthogonalToSkin();
     const bandpass = BiquadFilter.createButterworthBandpass30Hz();
     const peakDetector = new PeakDetector();
@@ -97,32 +106,18 @@ export class StressTestingHarness {
       const b = 80 + ppg * 0.8;
 
       const ts = t * 1000;
-      resamplerR.push(ts, r, (uTs, uR) => {
-        resamplerG.push(uTs, g, (_tsG, uG) => {
-          resamplerB.push(uTs, b, (_tsB, uB) => {
-            const pulse = pos.process(uR, uG, uB);
-            if (pulse !== null) {
-              const filtered = bandpass.process(pulse);
-              sqi.push(filtered);
-              peakDetector.process(uTs, filtered);
-            }
-          });
-        });
+      rgbResampler.push(ts, r, g, b, (uTs, uR, uG, uB) => {
+        const pulse = pos.process(uR, uG, uB);
+        const filtered = bandpass.process(pulse);
+        sqi.push(filtered);
+        peakDetector.process(uTs, filtered);
       });
     }
 
     const sqiEval = sqi.evaluate(fs);
     const peakBpm = peakDetector.getCurrentBpm();
     const fftBpm = sqiEval.peakFreqHz * 60.0;
-
-    let measured = peakBpm;
-    if (fftBpm >= 35 && fftBpm <= 215) {
-      if (Math.abs(peakBpm - fftBpm) <= 4.0) {
-        measured = 0.5 * peakBpm + 0.5 * fftBpm;
-      } else if (sqiEval.sqi >= 0.25) {
-        measured = fftBpm;
-      }
-    }
+    const measured = fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, peakDetector.getIbiStats());
 
     const error = Math.abs(measured - targetHr);
     const passed = error <= toleranceBpm;
@@ -153,7 +148,6 @@ export class StressTestingHarness {
     const rrFreq = targetRr / 60.0;
     const noiseAmp = Math.pow(10, -snrDb / 20.0);
 
-    const coordinator = new TriageCoordinator({ sampleRateHz: fs });
     const rawSamples: number[] = [];
 
     for (let i = 0; i < numSamples; i++) {
@@ -165,7 +159,7 @@ export class StressTestingHarness {
       rawSamples.push(sample);
     }
 
-    const measuredRr = coordinator.estimateRespirationRate(rawSamples, fs);
+    const measuredRr = RespirationEstimator.estimate(rawSamples, fs);
     const error = Math.abs(measuredRr - targetRr);
     const passed = error <= toleranceRpm;
 
@@ -190,43 +184,42 @@ export class StressTestingHarness {
     const numSamples = fs * durationSec;
     const hrFreq = targetHr / 60.0;
 
-    const resamplerR = new UniformResampler(fs);
-    const resamplerG = new UniformResampler(fs);
-    const resamplerB = new UniformResampler(fs);
+    const rgbResampler = new UniformRgbResampler(fs);
     const pos = new PlaneOrthogonalToSkin();
     const bandpass = BiquadFilter.createButterworthBandpass30Hz();
     const peakDetector = new PeakDetector();
     const sqi = new SignalQualityIndex();
 
+    // Deterministic LCG for reproducible stress test
+    let seed = 424242;
+    const nextRand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
     for (let i = 0; i < numSamples; i++) {
       const t = i / fs;
       // Very low illuminance base (Luma ~ 22) + weak pulsatile modulation (0.003)
       const pulsatile = 0.08 * Math.sin(2.0 * Math.PI * hrFreq * t);
-      const noise = (Math.random() - 0.5) * 0.12;
+      const noise = (nextRand() - 0.5) * 0.12;
 
       const r = 24.0 + pulsatile + noise;
       const g = 18.0 + pulsatile * 1.8 + noise;
       const b = 14.0 + pulsatile * 0.4 + noise;
 
       const ts = t * 1000;
-      resamplerR.push(ts, r, (uTs, uR) => {
-        resamplerG.push(uTs, g, (_tsG, uG) => {
-          resamplerB.push(uTs, b, (_tsB, uB) => {
-            const pulse = pos.process(uR, uG, uB);
-            if (pulse !== null) {
-              const filtered = bandpass.process(pulse);
-              sqi.push(filtered);
-              peakDetector.process(uTs, filtered);
-            }
-          });
-        });
+      rgbResampler.push(ts, r, g, b, (uTs, uR, uG, uB) => {
+        const pulse = pos.process(uR, uG, uB);
+        const filtered = bandpass.process(pulse);
+        sqi.push(filtered);
+        peakDetector.process(uTs, filtered);
       });
     }
 
     const sqiEval = sqi.evaluate(fs);
     const fftBpm = sqiEval.peakFreqHz * 60.0;
     const peakBpm = peakDetector.getCurrentBpm();
-    const measured = fftBpm > 40 && fftBpm < 180 ? fftBpm : peakBpm;
+    const measured = fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, peakDetector.getIbiStats());
     const error = Math.abs(measured - targetHr);
 
     // In severe low light (SNR < 4 dB), clinical standard permits error <= 3.0 BPM
@@ -253,9 +246,7 @@ export class StressTestingHarness {
     const numSamples = fs * durationSec;
     const hrFreq = targetHr / 60.0;
 
-    const resamplerR = new UniformResampler(fs);
-    const resamplerG = new UniformResampler(fs);
-    const resamplerB = new UniformResampler(fs);
+    const rgbResampler = new UniformRgbResampler(fs);
     const pos = new PlaneOrthogonalToSkin();
     const bandpass = BiquadFilter.createButterworthBandpass30Hz();
     const peakDetector = new PeakDetector();
@@ -281,24 +272,18 @@ export class StressTestingHarness {
       }
 
       const ts = t * 1000;
-      resamplerR.push(ts, r, (uTs, uR) => {
-        resamplerG.push(uTs, g, (_tsG, uG) => {
-          resamplerB.push(uTs, b, (_tsB, uB) => {
-            const pulse = pos.process(uR, uG, uB);
-            if (pulse !== null) {
-              const filtered = bandpass.process(pulse);
-              sqi.push(filtered);
-              peakDetector.process(uTs, filtered);
-            }
-          });
-        });
+      rgbResampler.push(ts, r, g, b, (uTs, uR, uG, uB) => {
+        const pulse = pos.process(uR, uG, uB);
+        const filtered = bandpass.process(pulse);
+        sqi.push(filtered);
+        peakDetector.process(uTs, filtered);
       });
     }
 
     const sqiEval = sqi.evaluate(fs);
     const peakBpm = peakDetector.getCurrentBpm();
     const fftBpm = sqiEval.peakFreqHz * 60.0;
-    const measured = Math.abs(peakBpm - targetHr) < Math.abs(fftBpm - targetHr) ? peakBpm : fftBpm;
+    const measured = fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, peakDetector.getIbiStats());
     const error = Math.abs(measured - targetHr);
     const passed = error <= 2.5;
 
@@ -310,6 +295,162 @@ export class StressTestingHarness {
       error: Math.round(error * 100) / 100,
       passed,
       notes: `Dropout: 1.5s gap | Post-recovery BPM: ${measured.toFixed(1)} (Err: ${error.toFixed(2)} BPM)`,
+    };
+  }
+
+  private static evaluateVariableFpsJitter(
+    targetHr: number,
+    testName: string,
+    category: StressTestCaseResult['category']
+  ): StressTestCaseResult {
+    const fs = 30.0;
+    const hrFreq = targetHr / 60.0;
+    const rgbResampler = new UniformRgbResampler(fs);
+    const pos = new PlaneOrthogonalToSkin();
+    const bandpass = BiquadFilter.createButterworthBandpass30Hz();
+    const peakDetector = new PeakDetector();
+    const sqi = new SignalQualityIndex();
+
+    let seed = 918273;
+    const nextRand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    // Simulate mobile thermal throttling swinging between 18 FPS (55.5ms) and 30 FPS (33.3ms)
+    let tsMs = 0.0;
+    while (tsMs <= 15000.0) {
+      const tSec = tsMs / 1000.0;
+      const ppg = Math.sin(2.0 * Math.PI * hrFreq * tSec) + 0.30 * Math.sin(4.0 * Math.PI * hrFreq * tSec);
+      const r = 135.0 + ppg * 1.1;
+      const g = 98.0 - ppg * 3.2;
+      const b = 72.0 - ppg * 0.5;
+
+      rgbResampler.push(tsMs, r, g, b, (uTs, uR, uG, uB) => {
+        const h = pos.process(uR, uG, uB);
+        const f = bandpass.process(h);
+        sqi.push(f);
+        peakDetector.process(uTs, f);
+      });
+
+      const fps = 18.0 + 12.0 * (0.5 + 0.5 * Math.sin(0.4 * tSec)) + (nextRand() - 0.5) * 4.0;
+      tsMs += 1000.0 / Math.max(15.0, Math.min(35.0, fps));
+    }
+
+    const sqiEval = sqi.evaluate(fs);
+    const measured = fuseHeartRateEstimates(
+      peakDetector.getCurrentBpm(),
+      sqiEval.peakFreqHz * 60.0,
+      sqiEval.sqi,
+      peakDetector.getIbiStats()
+    );
+    const error = Math.abs(measured - targetHr);
+
+    return {
+      testName,
+      category,
+      groundTruth: targetHr,
+      measured: Math.round(measured * 10) / 10,
+      error: Math.round(error * 100) / 100,
+      passed: error <= 2.0,
+      notes: `18-30 FPS Variable Jitter | Measured: ${measured.toFixed(1)} BPM (SQI: ${sqiEval.sqi.toFixed(2)})`,
+    };
+  }
+
+  private static evaluateHarshFlashFlicker(
+    targetHr: number,
+    testName: string,
+    category: StressTestCaseResult['category']
+  ): StressTestCaseResult {
+    const fs = 30.0;
+    const hrFreq = targetHr / 60.0;
+    const rgbResampler = new UniformRgbResampler(fs);
+    const pos = new PlaneOrthogonalToSkin();
+    const bandpass = BiquadFilter.createButterworthBandpass30Hz();
+    const peakDetector = new PeakDetector();
+    const sqi = new SignalQualityIndex();
+
+    for (let i = 0; i < 450; i++) {
+      const tSec = i / fs;
+      const ppg = Math.sin(2.0 * Math.PI * hrFreq * tSec);
+      // Harsh 50Hz/60Hz common-mode flicker alias (10 Hz & 12 Hz) + mid-scan exposure step (+35%)
+      const flicker = 0.08 * Math.sin(2.0 * Math.PI * 10.0 * tSec) + 0.05 * Math.sin(2.0 * Math.PI * 12.0 * tSec);
+      const gainStep = tSec >= 6.0 ? 1.35 : 1.0;
+
+      const r = gainStep * (120.0 * (1.0 + 0.004 * ppg + flicker));
+      const g = gainStep * (88.0 * (1.0 - 0.012 * ppg + flicker));
+      const b = gainStep * (65.0 * (1.0 - 0.003 * ppg + flicker));
+
+      rgbResampler.push(tSec * 1000.0, r, g, b, (uTs, uR, uG, uB) => {
+        const h = pos.process(uR, uG, uB);
+        const f = bandpass.process(h);
+        sqi.push(f);
+        peakDetector.process(uTs, f);
+      });
+    }
+
+    const sqiEval = sqi.evaluate(fs);
+    const measured = fuseHeartRateEstimates(
+      peakDetector.getCurrentBpm(),
+      sqiEval.peakFreqHz * 60.0,
+      sqiEval.sqi,
+      peakDetector.getIbiStats()
+    );
+    const error = Math.abs(measured - targetHr);
+
+    return {
+      testName,
+      category,
+      groundTruth: targetHr,
+      measured: Math.round(measured * 10) / 10,
+      error: Math.round(error * 100) / 100,
+      passed: error <= 2.0,
+      notes: `10/12Hz Alias + 35% Step | Measured: ${measured.toFixed(1)} BPM (SQI: ${sqiEval.sqi.toFixed(2)})`,
+    };
+  }
+
+  private static evaluateMorphologyAndCoherence(): StressTestCaseResult {
+    const fs = 30.0;
+    const peakDetector = new PeakDetector();
+    const samples: number[] = [];
+
+    // Generate 15s arterial waveform with healthy RSA (~55 ms RMSSD) & rapid ~140ms systolic upstroke ('Supple')
+    let phase = 0.0;
+    for (let i = 0; i < 450; i++) {
+      const tSec = i / fs;
+      const instFreq = (70.0 / 60.0) * (1.0 + 0.07 * Math.cos(2.0 * Math.PI * 0.20 * tSec));
+      phase += instFreq / fs;
+      const p = phase - Math.floor(phase);
+      // Continuous periodic arterial waveform: trough at p=0.0, rapid systolic peak at p~0.145 (~124ms -> Supple)
+      const val =
+        Math.exp(-Math.pow(p - 0.14, 2) / (2 * Math.pow(0.05, 2))) +
+        0.30 * Math.exp(-Math.pow(p - 0.38, 2) / (2 * Math.pow(0.08, 2))) -
+        0.20 * Math.cos(2.0 * Math.PI * p);
+      samples.push(val);
+      peakDetector.process(tSec * 1000.0, val);
+    }
+
+    const stats = peakDetector.getIbiStats();
+    const morph = PulseMorphologyAnalyzer.analyze(samples, stats, fs);
+    const crest = morph.crestTimeMs ?? 0;
+    const coherence = morph.coherenceScore ?? 0;
+    const targetCrest = 124;
+    const error = Math.abs(crest - targetCrest);
+    const passed =
+      morph.vascularTone === 'Supple' &&
+      crest >= 95 &&
+      crest <= 165 &&
+      coherence >= 60 &&
+      coherence <= 99;
+
+    return {
+      testName: 'Pulse Crest Morphology & Coherence',
+      category: 'MORPHOLOGY_COHERENCE',
+      groundTruth: targetCrest,
+      measured: crest,
+      error,
+      passed,
+      notes: `Crest: ${crest}ms (${morph.vascularTone}) | Coherence: ${coherence}% | RMSSD: ${stats.rmssdMs.toFixed(1)}ms`,
     };
   }
 }

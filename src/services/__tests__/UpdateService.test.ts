@@ -19,8 +19,8 @@ describe('UpdateService: In-App Update Engine', () => {
 
   it('correctly reports installed version fallback when native bridge is absent', () => {
     const info = UpdateService.getInstalledVersionInfo();
-    expect(info.versionName).toBe('1.2.0');
-    expect(info.versionCode).toBe(6);
+    expect(info.versionName).toBe('1.2.1');
+    expect(info.versionCode).toBe(7);
   });
 
   it('canRequestPackageInstalls defaults to true on web/browser environments', () => {
@@ -58,7 +58,7 @@ describe('UpdateService: In-App Update Engine', () => {
   it('checkForUpdates detects newer version from remote manifest', async () => {
     const mockManifest: AppVersionManifest = {
       version: '1.3.0',
-      versionCode: 7,
+      versionCode: 8,
       releaseDate: '2026-12-15',
       apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
       title: 'TriageLens v1.3.0 Available',
@@ -74,7 +74,7 @@ describe('UpdateService: In-App Update Engine', () => {
     const result = await UpdateService.checkForUpdates();
     expect(result.hasUpdate).toBe(true);
     expect(result.latestVersion).toBe('1.3.0');
-    expect(result.latestVersionCode).toBe(7);
+    expect(result.latestVersionCode).toBe(8);
     expect(result.releaseNotes.length).toBe(2);
   });
 
@@ -125,5 +125,62 @@ describe('UpdateService: In-App Update Engine', () => {
 
     const result = await UpdateService.checkForUpdates();
     expect(result.hasUpdate).toBe(false);
+  });
+
+  it('handles pre-release semver comparison accurately (1.2.0 > 1.2.0-beta.1)', async () => {
+    (globalThis as any).window = {
+      location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost' },
+      AndroidAppUpdater: {
+        canRequestPackageInstalls: vi.fn(() => true),
+        openUnknownSourcesSettings: vi.fn(),
+        getAppVersionInfo: vi.fn(() => JSON.stringify({ versionName: '1.2.0-beta.1', versionCode: 6 })),
+        downloadAndInstallApk: vi.fn(),
+      },
+    };
+
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        version: '1.2.0',
+        versionCode: 6,
+        releaseDate: '2026-12-15',
+        apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
+      }),
+    });
+
+    const releaseCheck = await UpdateService.checkForUpdates();
+    expect(releaseCheck.hasUpdate).toBe(true);
+
+    // Reverse: installed 1.2.0, remote 1.2.0-beta.1 -> should NOT prompt downgrade
+    (window as any).AndroidAppUpdater.getAppVersionInfo = vi.fn(() =>
+      JSON.stringify({ versionName: '1.2.0', versionCode: 6 })
+    );
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        version: '1.2.0-beta.1',
+        versionCode: 6,
+        releaseDate: '2026-12-15',
+        apkUrl: 'https://tagemeds.vercel.app/triage-lens.apk',
+      }),
+    });
+
+    const prereleaseCheck = await UpdateService.checkForUpdates();
+    expect(prereleaseCheck.hasUpdate).toBe(false);
+  });
+
+  it('marks checkFailed and returns safe defaults when manifest is malformed or unreachable', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ invalid: true }),
+    });
+
+    const result = await UpdateService.checkForUpdates();
+    expect(result.hasUpdate).toBe(false);
+    expect(result.checkFailed).toBe(true);
+    expect(() => UpdateService.startUpdate('/triage-lens.apk')).not.toThrow();
   });
 });

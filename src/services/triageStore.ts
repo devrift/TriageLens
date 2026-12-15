@@ -15,6 +15,15 @@ import {
 export const TRIAGE_STORAGE_KEY = 'triagelens_sessions_v1';
 export const MAX_STORED_SESSIONS = 100;
 
+export interface BaselineStats {
+  scanCount: number;
+  validHeartRateCount: number;
+  averageHeartRateBpm: number | null;
+  averageRespirationRateRpm: number | null;
+  averageSqi: number | null;
+  averageStrokeAsymmetry: number | null;
+}
+
 class MemoryStorageFallback {
   private store = new Map<string, string>();
 
@@ -35,16 +44,25 @@ class MemoryStorageFallback {
   }
 }
 
+interface StorageLike {
+  getItem(k: string): string | null;
+  setItem(k: string, v: string): void;
+  removeItem(k: string): void;
+}
+
+const inMemoryStore = new MemoryStorageFallback();
+let memoryFallbackActive = false;
+
 /**
  * Access safe storage mechanism (localStorage with automatic memory fallback).
+ * Uses non-mutating probe so a full quota does not discard existing localStorage reads.
  */
-function getStorage(): { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } {
+function getStorage(): StorageLike {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      // Test storage capability (handles Safari private mode quota restrictions)
-      const testKey = '__triage_storage_test__';
-      window.localStorage.setItem(testKey, '1');
-      window.localStorage.removeItem(testKey);
+      // Non-mutating access check: throws SecurityError in restricted iframes/privacy modes,
+      // while preserving read/delete access even when storage quota is at 100%.
+      window.localStorage.getItem(TRIAGE_STORAGE_KEY);
       return window.localStorage;
     }
   } catch {
@@ -53,8 +71,6 @@ function getStorage(): { getItem(k: string): string | null; setItem(k: string, v
   return inMemoryStore;
 }
 
-const inMemoryStore = new MemoryStorageFallback();
-
 /**
  * Generate a unique monotonic session ID.
  */
@@ -62,6 +78,34 @@ function generateSessionId(): string {
   const ts = Date.now();
   const rand = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
   return `session_${ts}_${rand}`;
+}
+
+function isValidSessionRecord(candidate: unknown): candidate is TriageSessionRecord {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const s = candidate as Record<string, unknown>;
+  if (typeof s.id !== 'string' || s.id.length === 0) return false;
+  if (s.mode !== 'face' && s.mode !== 'finger') return false;
+  if (typeof s.timestamp !== 'number' || !Number.isFinite(s.timestamp)) return false;
+
+  const t = s.telemetry as Record<string, unknown> | undefined;
+  if (!t || typeof t !== 'object') return false;
+  if (typeof t.heartRateBpm !== 'number' || !Number.isFinite(t.heartRateBpm)) return false;
+  if (typeof t.respirationRateRpm !== 'number' || !Number.isFinite(t.respirationRateRpm)) return false;
+  if (typeof t.strokeAsymmetryDelta !== 'number' || !Number.isFinite(t.strokeAsymmetryDelta)) return false;
+  if (typeof t.sqiScore !== 'number' || !Number.isFinite(t.sqiScore)) return false;
+
+  return true;
+}
+
+function parseSessionsJson(raw: string | null): TriageSessionRecord[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidSessionRecord);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -81,7 +125,9 @@ export function saveSession(
   }
 ): TriageSessionRecord {
   const storage = getStorage();
-  const timestamp = input.telemetry.timestamp || Date.now();
+  const timestamp = Number.isFinite(input.telemetry.timestamp) && input.telemetry.timestamp > 1_000_000_000_000
+    ? input.telemetry.timestamp
+    : Date.now();
   const record: TriageSessionRecord = {
     id: generateSessionId(),
     timestamp,
@@ -99,16 +145,24 @@ export function saveSession(
   const existing = listSessions();
   const updated = [record, ...existing].slice(0, MAX_STORED_SESSIONS);
 
-  try {
-    storage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // If quota exceeded, trim older sessions and retry
-    const trimmed = [record, ...existing.slice(0, 20)];
+  // Progressive quota-safe persistence: full list -> trimmed older sessions -> single record -> memory fallback
+  const trimLimits = [updated.length - 1, 20, 10, 5, 1, 0];
+  let persisted = false;
+  for (const keepOlder of trimLimits) {
+    const candidate = keepOlder <= 0 ? [record] : [record, ...existing.slice(0, keepOlder)];
     try {
-      storage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(trimmed));
+      storage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(candidate));
+      persisted = true;
+      memoryFallbackActive = storage === inMemoryStore;
+      break;
     } catch {
-      inMemoryStore.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(updated));
+      // Retry with smaller slice
     }
+  }
+
+  if (!persisted) {
+    inMemoryStore.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(updated));
+    memoryFallbackActive = true;
   }
 
   return record;
@@ -119,19 +173,18 @@ export function saveSession(
  */
 export function listSessions(limit?: number): TriageSessionRecord[] {
   const storage = getStorage();
-  const raw = storage.getItem(TRIAGE_STORAGE_KEY);
-  if (!raw) return [];
+  let valid = parseSessionsJson(storage.getItem(TRIAGE_STORAGE_KEY));
 
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const valid = parsed.filter(
-      (s): s is TriageSessionRecord => s && typeof s.id === 'string' && s.telemetry != null
-    );
-    return limit && limit > 0 ? valid.slice(0, limit) : valid;
-  } catch {
-    return [];
+  if (memoryFallbackActive && storage !== inMemoryStore) {
+    const memSessions = parseSessionsJson(inMemoryStore.getItem(TRIAGE_STORAGE_KEY));
+    if (memSessions.length > 0) {
+      const seen = new Set(valid.map((s) => s.id));
+      const merged = [...memSessions.filter((s) => !seen.has(s.id)), ...valid];
+      valid = merged.slice(0, MAX_STORED_SESSIONS);
+    }
   }
+
+  return limit && limit > 0 ? valid.slice(0, limit) : valid;
 }
 
 /**
@@ -159,7 +212,16 @@ export function deleteSession(id: string): boolean {
   const filtered = sessions.filter((s) => s.id !== id);
   if (filtered.length === sessions.length) return false;
 
-  storage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(filtered));
+  try {
+    storage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(filtered));
+  } catch {
+    inMemoryStore.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(filtered));
+    memoryFallbackActive = true;
+  }
+
+  if (memoryFallbackActive && storage !== inMemoryStore) {
+    inMemoryStore.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(filtered));
+  }
   return true;
 }
 
@@ -168,8 +230,13 @@ export function deleteSession(id: string): boolean {
  */
 export function clearSessions(): void {
   const storage = getStorage();
-  storage.removeItem(TRIAGE_STORAGE_KEY);
+  try {
+    storage.removeItem(TRIAGE_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
   inMemoryStore.clear();
+  memoryFallbackActive = false;
 }
 
 /**
@@ -186,26 +253,41 @@ export function compareWithBaseline(
       ? baseline.telemetry
       : baseline;
 
-  if (!baselineTelemetry) {
+  const safeCurrentHr = Number.isFinite(current.heartRateBpm) ? current.heartRateBpm : 0;
+  const safeCurrentRr = Number.isFinite(current.respirationRateRpm) ? current.respirationRateRpm : 0;
+  const safeCurrentAsym = Number.isFinite(current.strokeAsymmetryDelta) ? current.strokeAsymmetryDelta : 0;
+  const safeCurrentTs = Number.isFinite(current.timestamp) ? current.timestamp : 0;
+
+  if (
+    !baselineTelemetry ||
+    !Number.isFinite(baselineTelemetry.heartRateBpm) ||
+    !Number.isFinite(baselineTelemetry.respirationRateRpm) ||
+    !Number.isFinite(baselineTelemetry.strokeAsymmetryDelta) ||
+    baselineTelemetry.heartRateBpm <= 0
+  ) {
     return {
       deltaHeartRateBpm: 0,
       deltaRespirationRateRpm: 0,
       deltaStrokeAsymmetry: 0,
       timeSinceBaselineMs: 0,
-      hasElevatedHeartRate: current.heartRateBpm > 100,
-      hasElevatedRespiration: current.respirationRateRpm > 24,
-      hasAsymmetryAlert: current.strokeAsymmetryDelta >= 0.12,
+      hasElevatedHeartRate: safeCurrentHr > 100,
+      hasElevatedRespiration: safeCurrentRr > 24,
+      hasAsymmetryAlert: safeCurrentAsym >= 0.12,
     };
   }
 
-  const deltaHeartRateBpm = current.heartRateBpm - baselineTelemetry.heartRateBpm;
-  const deltaRespirationRateRpm = current.respirationRateRpm - baselineTelemetry.respirationRateRpm;
-  const deltaStrokeAsymmetry = current.strokeAsymmetryDelta - baselineTelemetry.strokeAsymmetryDelta;
-  const timeSinceBaselineMs = Math.max(0, current.timestamp - baselineTelemetry.timestamp);
+  const deltaHeartRateBpm = safeCurrentHr - baselineTelemetry.heartRateBpm;
+  const deltaRespirationRateRpm =
+    baselineTelemetry.respirationRateRpm > 0 && safeCurrentRr > 0
+      ? safeCurrentRr - baselineTelemetry.respirationRateRpm
+      : 0;
+  const deltaStrokeAsymmetry = safeCurrentAsym - baselineTelemetry.strokeAsymmetryDelta;
+  const baselineTs = Number.isFinite(baselineTelemetry.timestamp) ? baselineTelemetry.timestamp : safeCurrentTs;
+  const timeSinceBaselineMs = Math.max(0, safeCurrentTs - baselineTs);
 
-  const hasElevatedHeartRate = current.heartRateBpm > 100 || deltaHeartRateBpm >= 20;
-  const hasElevatedRespiration = current.respirationRateRpm > 24 || deltaRespirationRateRpm >= 6;
-  const hasAsymmetryAlert = current.strokeAsymmetryDelta >= 0.12 || deltaStrokeAsymmetry >= 0.07;
+  const hasElevatedHeartRate = safeCurrentHr > 100 || deltaHeartRateBpm >= 20;
+  const hasElevatedRespiration = safeCurrentRr > 24 || deltaRespirationRateRpm >= 6;
+  const hasAsymmetryAlert = safeCurrentAsym >= 0.12 || deltaStrokeAsymmetry >= 0.07;
 
   return {
     deltaHeartRateBpm: Math.round(deltaHeartRateBpm * 10) / 10,
@@ -216,4 +298,116 @@ export function compareWithBaseline(
     hasElevatedRespiration,
     hasAsymmetryAlert,
   };
+}
+
+/**
+ * Compute aggregate rolling resting baseline statistics across stored or provided sessions.
+ */
+export function computeBaselineStats(sessions: TriageSessionRecord[] = listSessions()): BaselineStats {
+  if (sessions.length === 0) {
+    return {
+      scanCount: 0,
+      validHeartRateCount: 0,
+      averageHeartRateBpm: null,
+      averageRespirationRateRpm: null,
+      averageSqi: null,
+      averageStrokeAsymmetry: null,
+    };
+  }
+
+  const validHrs = sessions
+    .map((s) => s.telemetry.heartRateBpm)
+    .filter((hr) => Number.isFinite(hr) && hr > 0);
+  const validRrs = sessions
+    .map((s) => s.telemetry.respirationRateRpm)
+    .filter((rr) => Number.isFinite(rr) && rr > 0);
+  const validSqis = sessions
+    .map((s) => s.telemetry.sqiScore)
+    .filter((sqi) => Number.isFinite(sqi) && sqi >= 0);
+  const validAsyms = sessions
+    .map((s) => s.telemetry.strokeAsymmetryDelta)
+    .filter((asym) => Number.isFinite(asym) && asym >= 0);
+
+  const avg = (vals: number[], decimals: number): number | null => {
+    if (vals.length === 0) return null;
+    const mean = vals.reduce((sum, v) => sum + v, 0) / vals.length;
+    const factor = Math.pow(10, decimals);
+    return Math.round(mean * factor) / factor;
+  };
+
+  return {
+    scanCount: sessions.length,
+    validHeartRateCount: validHrs.length,
+    averageHeartRateBpm: avg(validHrs, 1),
+    averageRespirationRateRpm: avg(validRrs, 1),
+    averageSqi: avg(validSqis, 3),
+    averageStrokeAsymmetry: avg(validAsyms, 3),
+  };
+}
+
+/**
+ * Escape a value for RFC 4180 CSV and neutralize spreadsheet formula injection.
+ */
+function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Export stored or provided sessions as a formatted JSON string.
+ */
+export function exportSessionsToJson(sessions: TriageSessionRecord[] = listSessions()): string {
+  return JSON.stringify(sessions, null, 2);
+}
+
+/**
+ * Export stored or provided sessions as an RFC 4180 CSV string with formula-injection protection.
+ */
+export function exportSessionsToCsv(sessions: TriageSessionRecord[] = listSessions()): string {
+  const headers = [
+    'id',
+    'timestamp',
+    'isoTime',
+    'mode',
+    'heartRateBpm',
+    'respirationRateRpm',
+    'strokeAsymmetryDelta',
+    'sqiScore',
+    'hrvRmssdMs',
+    'crestTimeMs',
+    'vascularTone',
+    'coherenceScore',
+    'durationMs',
+    'notes',
+  ];
+
+  const rows = sessions.map((s) => {
+    const t = s.telemetry;
+    const isoTime = Number.isFinite(s.timestamp) ? new Date(s.timestamp).toISOString() : '';
+    return [
+      escapeCsvCell(s.id),
+      escapeCsvCell(s.timestamp),
+      escapeCsvCell(isoTime),
+      escapeCsvCell(s.mode),
+      escapeCsvCell(t.heartRateBpm),
+      escapeCsvCell(t.respirationRateRpm),
+      escapeCsvCell(t.strokeAsymmetryDelta),
+      escapeCsvCell(t.sqiScore),
+      escapeCsvCell(t.hrvRmssdMs ?? ''),
+      escapeCsvCell(t.crestTimeMs ?? ''),
+      escapeCsvCell(t.vascularTone ?? ''),
+      escapeCsvCell(t.coherenceScore ?? ''),
+      escapeCsvCell(s.durationMs),
+      escapeCsvCell(s.notes ?? ''),
+    ].join(',');
+  });
+
+  return [headers.join(','), ...rows].join('\n');
 }

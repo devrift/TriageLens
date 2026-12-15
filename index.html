@@ -6,6 +6,7 @@
   <title>TriageLens | Intelligence Beneath The Surface</title>
   <meta name="description" content="Offline-first, client-side, zero-hardware mobile vital sign telemetry engine. Optical rPPG, respiratory extraction, and bilateral FAST stroke symmetry." />
   <meta name="theme-color" content="#000000" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23000000'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%23ffffff' stroke-width='2.5' stroke-opacity='0.88'/%3E%3Ccircle cx='32' cy='32' r='10' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-dasharray='4 3' stroke-opacity='0.6'/%3E%3Ccircle cx='32' cy='32' r='3.5' fill='%23ffffff'/%3E%3C/svg%3E" />
   <link rel="manifest" href="/manifest.webmanifest" />
 
   <!-- Typography: Inter + Instrument Serif + JetBrains Mono -->
@@ -380,11 +381,11 @@
           <div class="camera-pill-frame">
             <video id="camera-preview" autoplay playsinline muted></video>
 
-            <div class="pill-glass-overlay">
-              <div id="breath-pacer-overlay" class="breath-pacer-ring" style="display: none;">
-                <span id="breath-pacer-label">Inhale 4s</span>
-              </div>
+            <div class="idle-aperture-ring" aria-hidden="true">
+              <div class="idle-aperture-core"></div>
+            </div>
 
+            <div class="pill-glass-overlay">
               <div id="face-target-box" class="face-reticle">
                 <span class="reticle-corner tl"></span>
                 <span class="reticle-corner tr"></span>
@@ -406,6 +407,22 @@
             </div>
 
             <div id="scan-progress-bar" class="camera-progress-bar"></div>
+          </div>
+
+          <button id="btn-torch-toggle" class="camera-floating-pill torch-pill" type="button" style="display: none;" aria-pressed="false" title="Toggle Rear Flash">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+            </svg>
+            <span id="torch-status-label">Flash Off</span>
+          </button>
+
+          <div id="low-light-badge" class="camera-floating-pill low-light-pill" style="display: none;" aria-live="polite">
+            <span class="low-light-dot"></span>
+            <span>Low-Light Assist</span>
+          </div>
+
+          <div id="breath-pacer-overlay" class="breath-pacer-ring" style="display: none;" aria-live="polite">
+            <span id="breath-pacer-label">Inhale · 4s</span>
           </div>
         </div>
 
@@ -589,7 +606,7 @@
               <span class="setting-name">Auto Low-Light Boost</span>
               <span class="setting-sub">Automatically adapts exposure &amp; fill light in dim rooms</span>
             </div>
-            <button id="btn-toggle-autolight" class="setting-toggle-btn active" type="button">On</button>
+            <button id="btn-toggle-autolight" class="setting-toggle-btn active" type="button" aria-pressed="true">On</button>
           </div>
 
           <div class="liquid-glass-card diag-control-row">
@@ -597,7 +614,7 @@
               <span class="setting-name">Voice Guidance</span>
               <span class="setting-sub">Spoken summary after each completed scan</span>
             </div>
-            <button id="btn-toggle-voice" class="setting-toggle-btn active" type="button">On</button>
+            <button id="btn-toggle-voice" class="setting-toggle-btn active" type="button" aria-pressed="true">On</button>
           </div>
 
           <div class="liquid-glass-card diag-control-row">
@@ -605,7 +622,7 @@
               <span class="setting-name">Breath Coherence Coach</span>
               <span class="setting-sub">6 breaths/min inhale-exhale pacer during scans</span>
             </div>
-            <button id="btn-toggle-pacer" class="setting-toggle-btn" type="button">Off</button>
+            <button id="btn-toggle-pacer" class="setting-toggle-btn" type="button" aria-pressed="false">Off</button>
           </div>
 
           <!-- In-App Updates Card -->
@@ -613,7 +630,7 @@
             <div class="diag-row-title">App Updates</div>
             <div class="diag-kv-row">
               <span class="diag-k">Version</span>
-              <span id="update-current-version" class="diag-v">v1.1.0</span>
+              <span id="update-current-version" class="diag-v">v1.2.1</span>
             </div>
             <div class="diag-kv-row" id="update-permission-row">
               <span class="diag-k">Install Permission</span>
@@ -688,27 +705,29 @@
   <aside id="companion-drawer" class="glass-sheet-drawer" style="display: none;">
     <div class="drawer-drag-handle"></div>
     <div class="drawer-header">
-      <div class="drawer-title">Clinical Report</div>
+      <div class="drawer-title-group">
+        <div class="drawer-title">Clinical Report</div>
+        <span id="severity-pill" class="severity-pill NORMAL">Normal</span>
+      </div>
       <div class="drawer-actions">
         <button id="btn-share-report" class="btn-icon-pill" type="button" title="Share or Copy Triage Snapshot">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="18" cy="5" r="3"/>
             <circle cx="6" cy="12" r="3"/>
             <circle cx="18" cy="19" r="3"/>
             <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
             <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
           </svg>
-          Share
+          <span class="btn-icon-label">Share</span>
         </button>
         <button id="btn-speak-guidance" class="btn-icon-pill" type="button" title="Listen to Voice Guidance">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
             <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
           </svg>
-          Voice
+          <span class="btn-icon-label">Voice</span>
         </button>
-        <span id="severity-pill" class="severity-pill NORMAL">Normal</span>
-        <button id="close-drawer" class="close-btn" type="button">&times;</button>
+        <button id="close-drawer" class="close-btn" type="button" aria-label="Close Clinical Report">&times;</button>
       </div>
     </div>
 
@@ -780,7 +799,7 @@
           </button>
         </div>
 
-        <div class="modal-release-notes">
+        <div id="modal-release-notes-box" class="modal-release-notes">
           <div class="notes-heading">What's New:</div>
           <ul id="modal-notes-list" class="notes-list"></ul>
         </div>
@@ -789,7 +808,7 @@
           <div class="download-status-line">
             <span id="modal-download-status-label">Downloading APK update...</span>
           </div>
-          <div class="download-progress-track">
+          <div id="modal-download-progress-track" class="download-progress-track">
             <div id="modal-download-progress-bar" class="download-progress-fill"></div>
           </div>
         </div>

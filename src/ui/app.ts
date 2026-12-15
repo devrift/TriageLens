@@ -34,10 +34,20 @@ import { UpdateService, UpdateCheckResult } from '../services/updateService';
 
 type AppTab = 'scanner' | 'mode' | 'history' | 'settings';
 
+const SETTINGS_STORAGE_KEY = 'triagelens_settings_v1';
+
+interface PersistedSettings {
+  autoLowLightBoost: boolean;
+  voiceGuidance: boolean;
+  breathCoach: boolean;
+}
+
 class TriageAppUI {
   private coordinator: TriageCoordinator;
   private currentMode: ScanMode = 'face';
   private isStartingScan: boolean = false;
+  private scanRequestSeq: number = 0;
+  private guidanceRequestSeq: number = 0;
   private isVoiceEnabled: boolean = true;
   private isAutoLightEnabled: boolean = true;
 
@@ -65,6 +75,10 @@ class TriageAppUI {
   private waveformModeLabel!: HTMLElement;
   private waveformCanvas!: HTMLCanvasElement;
   private waveformCtx!: CanvasRenderingContext2D;
+  private btnTorchToggle!: HTMLButtonElement;
+  private torchStatusLabel!: HTMLElement;
+  private lowLightBadge!: HTMLElement;
+  private waveformResizeObserver: ResizeObserver | null = null;
 
   // 6 Metric Cards DOM
   private hrEl!: HTMLElement;
@@ -96,6 +110,8 @@ class TriageAppUI {
   private historyListEl!: HTMLElement;
   private btnExportHistory!: HTMLButtonElement;
   private btnClearHistory!: HTMLButtonElement;
+  private clearConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+  private isConfirmingClear: boolean = false;
 
   // Settings Tab DOM
   private diagOfflineModelsEl!: HTMLElement;
@@ -121,8 +137,10 @@ class TriageAppUI {
   private modalUpdateCloseBtn!: HTMLButtonElement;
   private modalUnknownSourceWarning!: HTMLElement;
   private modalBtnOpenSettings!: HTMLButtonElement;
+  private modalReleaseNotesBox!: HTMLElement;
   private modalNotesList!: HTMLElement;
   private modalDownloadProgressContainer!: HTMLElement;
+  private modalDownloadProgressTrack!: HTMLElement;
   private modalDownloadStatusLabel!: HTMLElement;
   private modalBtnDismiss!: HTMLButtonElement;
   private modalBtnInstall!: HTMLButtonElement;
@@ -171,6 +189,7 @@ class TriageAppUI {
     document.documentElement.classList.add('is-native-app');
     document.getElementById('landing-view')?.remove();
 
+    this.loadPersistedSettings();
     this.initDom();
     this.initCoordinatorCallbacks();
     this.setIdleStateDisplay();
@@ -179,6 +198,40 @@ class TriageAppUI {
     this.startWaveformLoop();
     this.refreshUpdateStatus();
     this.checkForUpdatesSilently();
+  }
+
+  private loadPersistedSettings(): void {
+    try {
+      const raw = window.localStorage?.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+        if (typeof parsed.autoLowLightBoost === 'boolean') {
+          this.isAutoLightEnabled = parsed.autoLowLightBoost;
+        }
+        if (typeof parsed.voiceGuidance === 'boolean') {
+          this.isVoiceEnabled = parsed.voiceGuidance;
+        }
+        if (typeof parsed.breathCoach === 'boolean') {
+          this.isPacerEnabled = parsed.breathCoach;
+        }
+      }
+    } catch {
+      // Safe fallback to defaults when storage is unavailable
+    }
+    this.coordinator.setAutoLowLightBoost(this.isAutoLightEnabled);
+  }
+
+  private savePersistedSettings(): void {
+    try {
+      const payload: PersistedSettings = {
+        autoLowLightBoost: this.isAutoLightEnabled,
+        voiceGuidance: this.isVoiceEnabled,
+        breathCoach: this.isPacerEnabled,
+      };
+      window.localStorage?.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota/private-mode storage errors
+    }
   }
 
   private isAppShellActive(): boolean {
@@ -242,6 +295,28 @@ class TriageAppUI {
     this.waveformModeLabel = document.getElementById('waveform-mode-label') as HTMLElement;
     this.waveformCanvas = document.getElementById('waveform-canvas') as HTMLCanvasElement;
     this.waveformCtx = this.waveformCanvas.getContext('2d')!;
+    this.btnTorchToggle = document.getElementById('btn-torch-toggle') as HTMLButtonElement;
+    this.torchStatusLabel = document.getElementById('torch-status-label') as HTMLElement;
+    this.lowLightBadge = document.getElementById('low-light-badge') as HTMLElement;
+
+    const markVideoReady = () => {
+      if (this.videoEl.srcObject && this.videoEl.readyState >= 2 && (this.coordinator.isScanRunning() || this.isStartingScan)) {
+        this.cameraPillFrame.classList.add('has-video-frame');
+      }
+    };
+    this.videoEl.addEventListener('loadeddata', markVideoReady);
+    this.videoEl.addEventListener('playing', markVideoReady);
+    this.videoEl.addEventListener('emptied', () => {
+      this.cameraPillFrame.classList.remove('has-video-frame');
+    });
+
+    this.btnTorchToggle?.addEventListener('click', async () => {
+      const cam = this.coordinator.getCameraManager();
+      if (!this.coordinator.isScanRunning() || !cam.isTorchSupported()) return;
+      const next = !cam.isTorchOn();
+      await cam.setTorch(next);
+      this.syncTorchToggleUi();
+    });
 
     // 6 Metric cards
     this.hrEl = document.getElementById('val-heart-rate') as HTMLElement;
@@ -293,6 +368,21 @@ class TriageAppUI {
     this.btnClearHistory = document.getElementById('btn-clear-history') as HTMLButtonElement;
 
     this.btnClearHistory.addEventListener('click', () => {
+      const sessions = listSessions(1);
+      if (sessions.length === 0) return;
+
+      if (!this.isConfirmingClear) {
+        this.isConfirmingClear = true;
+        this.btnClearHistory.textContent = 'Confirm?';
+        this.btnClearHistory.classList.add('confirming');
+        if (this.clearConfirmTimer !== null) clearTimeout(this.clearConfirmTimer);
+        this.clearConfirmTimer = setTimeout(() => {
+          this.resetClearConfirmState();
+        }, 3000);
+        return;
+      }
+
+      this.resetClearConfirmState();
       clearSessions();
       this.refreshHistory();
     });
@@ -308,33 +398,35 @@ class TriageAppUI {
     this.breathPacerOverlay = document.getElementById('breath-pacer-overlay') as HTMLElement;
     this.breathPacerLabel = document.getElementById('breath-pacer-label') as HTMLElement;
 
+    this.syncSettingsToggleButtons();
+
     this.btnToggleAutoLight?.addEventListener('click', () => {
       this.isAutoLightEnabled = !this.isAutoLightEnabled;
       this.coordinator.setAutoLowLightBoost(this.isAutoLightEnabled);
-      this.btnToggleAutoLight.classList.toggle('active', this.isAutoLightEnabled);
-      this.btnToggleAutoLight.textContent = this.isAutoLightEnabled ? 'On' : 'Off';
+      this.syncSettingsToggleButtons();
+      this.savePersistedSettings();
       if (!this.isAutoLightEnabled) {
-        this.cameraPillFrame.classList.remove('low-light-fill');
-        document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+        this.clearLowLightVisuals();
       }
     });
 
     this.btnToggleVoice?.addEventListener('click', () => {
       this.isVoiceEnabled = !this.isVoiceEnabled;
-      this.btnToggleVoice.classList.toggle('active', this.isVoiceEnabled);
-      this.btnToggleVoice.textContent = this.isVoiceEnabled ? 'On' : 'Muted';
+      this.syncSettingsToggleButtons();
+      this.savePersistedSettings();
       if (!this.isVoiceEnabled) {
-        stopSpeaking();
+        this.stopGuidanceSpeech();
       }
     });
 
     this.btnTogglePacer?.addEventListener('click', () => {
       this.isPacerEnabled = !this.isPacerEnabled;
-      this.btnTogglePacer.classList.toggle('active', this.isPacerEnabled);
-      this.btnTogglePacer.textContent = this.isPacerEnabled ? 'On' : 'Off';
+      this.syncSettingsToggleButtons();
+      this.savePersistedSettings();
+      const state = this.coordinator.getState();
       if (!this.isPacerEnabled) {
         this.stopBreathPacer();
-      } else if (this.coordinator.isScanRunning()) {
+      } else if (this.coordinator.isScanRunning() && (state === 'CALIBRATING' || state === 'ACQUIRING')) {
         this.startBreathPacer();
       }
     });
@@ -354,8 +446,10 @@ class TriageAppUI {
     this.modalUpdateCloseBtn = document.getElementById('modal-update-close') as HTMLButtonElement;
     this.modalUnknownSourceWarning = document.getElementById('modal-unknown-source-warning') as HTMLElement;
     this.modalBtnOpenSettings = document.getElementById('modal-btn-open-settings') as HTMLButtonElement;
+    this.modalReleaseNotesBox = document.getElementById('modal-release-notes-box') as HTMLElement;
     this.modalNotesList = document.getElementById('modal-notes-list') as HTMLElement;
     this.modalDownloadProgressContainer = document.getElementById('modal-download-progress-container') as HTMLElement;
+    this.modalDownloadProgressTrack = document.getElementById('modal-download-progress-track') as HTMLElement;
     this.modalDownloadStatusLabel = document.getElementById('modal-download-status-label') as HTMLElement;
     this.modalBtnDismiss = document.getElementById('modal-btn-dismiss') as HTMLButtonElement;
     this.modalBtnInstall = document.getElementById('modal-btn-install') as HTMLButtonElement;
@@ -378,8 +472,10 @@ class TriageAppUI {
     this.contextChips.forEach((chip) => {
       chip.addEventListener('click', async () => {
         const ctx = chip.getAttribute('data-ctx') || 'resting';
+        if (ctx === this.selectedPatientContext) return;
         this.selectedPatientContext = ctx;
         this.contextChips.forEach((c) => c.classList.toggle('active', c === chip));
+        this.stopGuidanceSpeech();
         if (this.latestCompletedTelemetry) {
           await this.renderClinicalGuidance(this.latestCompletedTelemetry, this.latestBaselineDelta, false);
         }
@@ -390,35 +486,115 @@ class TriageAppUI {
 
     this.closeDrawerBtn.addEventListener('click', () => {
       this.companionDrawer.style.display = 'none';
-      stopSpeaking();
-      this.isSpeaking = false;
+      this.stopGuidanceSpeech();
     });
 
     this.btnSpeakGuidance.addEventListener('click', () => {
       if (this.isSpeaking) {
-        stopSpeaking();
-        this.isSpeaking = false;
-        this.btnSpeakGuidance.style.opacity = '1';
+        this.stopGuidanceSpeech();
       } else if (this.latestGuidanceSpeechText) {
-        this.isSpeaking = true;
-        this.btnSpeakGuidance.style.opacity = '0.6';
-        speakGuidance(this.latestGuidanceSpeechText).finally(() => {
-          this.isSpeaking = false;
-          this.btnSpeakGuidance.style.opacity = '1';
-        });
+        this.startGuidanceSpeech(this.latestGuidanceSpeechText);
       }
     });
 
-    // Canvas resize listener
+    // Canvas DPR + ResizeObserver listener
     this.resizeCanvas();
     window.addEventListener('resize', () => this.resizeCanvas());
-    window.addEventListener('beforeunload', () => {
+    if (typeof ResizeObserver !== 'undefined' && this.waveformCanvas) {
+      this.waveformResizeObserver = new ResizeObserver(() => this.resizeCanvas());
+      this.waveformResizeObserver.observe(this.waveformCanvas);
+    }
+
+    const teardownOnExit = () => {
       if (this.waveformAnimId !== null) {
         cancelAnimationFrame(this.waveformAnimId);
+        this.waveformAnimId = null;
       }
-      this.coordinator.stopProcessing();
-      stopSpeaking();
+      this.waveformResizeObserver?.disconnect();
+      this.stopScan();
+      this.stopGuidanceSpeech();
+    };
+    window.addEventListener('beforeunload', teardownOnExit);
+    window.addEventListener('pagehide', teardownOnExit);
+  }
+
+  private syncSettingsToggleButtons(): void {
+    if (this.btnToggleAutoLight) {
+      this.btnToggleAutoLight.classList.toggle('active', this.isAutoLightEnabled);
+      this.btnToggleAutoLight.setAttribute('aria-pressed', String(this.isAutoLightEnabled));
+      this.btnToggleAutoLight.textContent = this.isAutoLightEnabled ? 'On' : 'Off';
+    }
+    if (this.btnToggleVoice) {
+      this.btnToggleVoice.classList.toggle('active', this.isVoiceEnabled);
+      this.btnToggleVoice.setAttribute('aria-pressed', String(this.isVoiceEnabled));
+      this.btnToggleVoice.textContent = this.isVoiceEnabled ? 'On' : 'Muted';
+    }
+    if (this.btnTogglePacer) {
+      this.btnTogglePacer.classList.toggle('active', this.isPacerEnabled);
+      this.btnTogglePacer.setAttribute('aria-pressed', String(this.isPacerEnabled));
+      this.btnTogglePacer.textContent = this.isPacerEnabled ? 'On' : 'Off';
+    }
+  }
+
+  private resetClearConfirmState(): void {
+    this.isConfirmingClear = false;
+    if (this.clearConfirmTimer !== null) {
+      clearTimeout(this.clearConfirmTimer);
+      this.clearConfirmTimer = null;
+    }
+    if (this.btnClearHistory) {
+      this.btnClearHistory.textContent = 'Clear';
+      this.btnClearHistory.classList.remove('confirming');
+    }
+  }
+
+  private clearLowLightVisuals(): void {
+    this.cameraPillFrame?.classList.remove('low-light-fill');
+    document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+    if (this.lowLightBadge) {
+      this.lowLightBadge.style.display = 'none';
+    }
+  }
+
+  private syncTorchToggleUi(): void {
+    if (!this.btnTorchToggle || !this.torchStatusLabel) return;
+    const cam = this.coordinator.getCameraManager();
+    const isRunning = this.coordinator.isScanRunning();
+    const supported = cam.isTorchSupported();
+
+    if (!isRunning || !supported) {
+      this.btnTorchToggle.style.display = 'none';
+      this.btnTorchToggle.setAttribute('aria-pressed', 'false');
+      this.btnTorchToggle.classList.remove('active');
+      return;
+    }
+
+    const isOn = cam.isTorchOn();
+    this.btnTorchToggle.style.display = 'inline-flex';
+    this.btnTorchToggle.classList.toggle('active', isOn);
+    this.btnTorchToggle.setAttribute('aria-pressed', String(isOn));
+    this.torchStatusLabel.textContent = isOn ? 'Flash On' : 'Flash Off';
+  }
+
+  private startGuidanceSpeech(text: string): void {
+    if (!text) return;
+    this.isSpeaking = true;
+    this.btnSpeakGuidance?.classList.add('speaking');
+    const label = this.btnSpeakGuidance?.querySelector('.btn-icon-label');
+    if (label) label.textContent = 'Stop';
+    speakGuidance(text).finally(() => {
+      this.isSpeaking = false;
+      this.btnSpeakGuidance?.classList.remove('speaking');
+      if (label) label.textContent = 'Voice';
     });
+  }
+
+  private stopGuidanceSpeech(): void {
+    stopSpeaking();
+    this.isSpeaking = false;
+    this.btnSpeakGuidance?.classList.remove('speaking');
+    const label = this.btnSpeakGuidance?.querySelector('.btn-icon-label');
+    if (label) label.textContent = 'Voice';
   }
 
   private resizeCanvas(): void {
@@ -426,12 +602,28 @@ class TriageAppUI {
     const dpr = window.devicePixelRatio || 1;
     const rect = this.waveformCanvas.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
-      this.waveformCanvas.width = rect.width * dpr;
-      this.waveformCanvas.height = rect.height * dpr;
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (this.waveformCanvas.width !== targetW || this.waveformCanvas.height !== targetH) {
+        this.waveformCanvas.width = targetW;
+        this.waveformCanvas.height = targetH;
+      }
     }
   }
 
   public switchTab(tab: AppTab): void {
+    // Cleanly tear down active scan or drawer audio if user navigates away from Scanner
+    if (tab !== 'scanner' && (this.coordinator.isScanRunning() || this.isStartingScan)) {
+      this.stopScan();
+    }
+    if (tab !== 'scanner' && this.companionDrawer?.style.display !== 'none') {
+      this.companionDrawer.style.display = 'none';
+      this.stopGuidanceSpeech();
+    }
+    if (tab !== 'history') {
+      this.resetClearConfirmState();
+    }
+
     (Object.keys(this.tabViews) as AppTab[]).forEach((t) => {
       this.tabViews[t].classList.toggle('active', t === tab);
       this.navTabBtns[t].classList.toggle('active', t === tab);
@@ -443,11 +635,12 @@ class TriageAppUI {
       this.refreshHistory();
     } else if (tab === 'settings') {
       this.refreshDiagnostics();
+      this.refreshUpdateStatus();
     }
   }
 
   private selectMode(mode: ScanMode, autoRestart: boolean = false): void {
-    const wasRunning = this.coordinator.isScanRunning();
+    const wasRunning = this.coordinator.isScanRunning() || this.isStartingScan;
     if (wasRunning) {
       this.stopScan();
     }
@@ -492,8 +685,10 @@ class TriageAppUI {
       return;
     }
 
+    const reqId = ++this.scanRequestSeq;
     this.isStartingScan = true;
     this.clearQualityDropTimer();
+    this.stopGuidanceSpeech();
     this.isCalculationFrozen = false;
     this.hasActiveSignalSamples = false;
     this.waveformPoints.length = 0;
@@ -504,23 +699,40 @@ class TriageAppUI {
     this.btnPrimaryScan.textContent = 'Stop Scan';
     this.btnPrimaryScan.classList.add('scanning');
     this.cameraPillFrame.classList.add('scanning');
-    this.cameraPillFrame.classList.remove('low-light-fill');
-    if (this.isPacerEnabled) {
-      this.startBreathPacer();
-    }
+    this.cameraPillFrame.classList.remove('has-video-frame', 'low-light-fill');
+    this.clearLowLightVisuals();
     this.scanStartPerfTime = performance.now();
 
     try {
       await this.coordinator.startScan(this.currentMode, this.videoEl);
+      if (reqId !== this.scanRequestSeq) {
+        // Scan was cancelled while camera was starting up
+        this.coordinator.stopProcessing();
+        this.setIdleStateDisplay();
+        return;
+      }
+      if (this.videoEl.srcObject && this.videoEl.readyState >= 2) {
+        this.cameraPillFrame.classList.add('has-video-frame');
+      }
+      this.syncTorchToggleUi();
       this.refreshDiagnostics();
     } catch (err: any) {
+      if (reqId !== this.scanRequestSeq) {
+        this.coordinator.stopProcessing();
+        this.setIdleStateDisplay();
+        return;
+      }
       this.handleError(err instanceof Error ? err : new Error(String(err)));
     } finally {
-      this.isStartingScan = false;
+      if (reqId === this.scanRequestSeq) {
+        this.isStartingScan = false;
+      }
     }
   }
 
   private stopScan(): void {
+    this.scanRequestSeq++;
+    this.isStartingScan = false;
     this.clearQualityDropTimer();
     this.coordinator.stopProcessing();
     this.hasActiveSignalSamples = false;
@@ -541,10 +753,13 @@ class TriageAppUI {
    * Every card returns to N/A and waveform flattens to baseline.
    */
   private setIdleStateDisplay(): void {
+    this.hrEl.className = 'card-big-num';
     this.hrEl.textContent = 'N/A';
     this.hrUnitEl.textContent = '';
+    this.rrEl.className = 'card-big-num';
     this.rrEl.textContent = 'N/A';
     this.rrUnitEl.textContent = '';
+    this.sqiEl.className = 'card-big-num';
     this.sqiEl.textContent = 'N/A';
     this.sqiUnitEl.textContent = '';
     this.asymmetryEl.textContent = 'N/A';
@@ -562,8 +777,9 @@ class TriageAppUI {
     this.progressBar.style.width = '0%';
     this.btnPrimaryScan.textContent = 'Initiate Scan';
     this.btnPrimaryScan.classList.remove('scanning');
-    this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
-    document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+    this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+    this.clearLowLightVisuals();
+    this.syncTorchToggleUi();
     this.stopBreathPacer();
   }
 
@@ -632,12 +848,18 @@ class TriageAppUI {
         this.statusDotEl.className = 'status-dot warning';
         this.cameraStatusText.textContent = 'Calibrating Optical Baseline...';
         this.setCalibratingDisplay();
+        if (this.isPacerEnabled) {
+          this.startBreathPacer();
+        }
         break;
       case 'ACQUIRING':
         this.qualityTextEl.textContent = 'Signal: Acquiring';
         this.statusDotEl.className = 'status-dot';
         this.scanStartPerfTime = performance.now();
         this.pulseIconEl?.classList.add('heart-pulse');
+        if (this.isPacerEnabled && this.pacerIntervalId === null) {
+          this.startBreathPacer();
+        }
         break;
       case 'ANALYZING':
         this.qualityTextEl.textContent = 'Signal: Finalizing';
@@ -650,8 +872,9 @@ class TriageAppUI {
         this.cameraStatusText.textContent = 'Scan Complete';
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
-        this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
-        document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+        this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+        this.clearLowLightVisuals();
+        this.syncTorchToggleUi();
         this.stopBreathPacer();
         this.pulseIconEl?.classList.remove('heart-pulse');
         this.hasActiveSignalSamples = false;
@@ -660,10 +883,12 @@ class TriageAppUI {
         this.qualityTextEl.textContent = 'Poor Signal / Adjust Position';
         this.statusDotEl.className = 'status-dot critical';
         this.cameraStatusText.textContent = 'Scan Interrupted — Tap Initiate Scan';
+        this.progressBar.style.width = '0%';
         this.btnPrimaryScan.textContent = 'Initiate Scan';
         this.btnPrimaryScan.classList.remove('scanning');
-        this.cameraPillFrame.classList.remove('scanning', 'low-light-fill');
-        document.getElementById('app-shell')?.classList.remove('low-light-screen-assist');
+        this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+        this.clearLowLightVisuals();
+        this.syncTorchToggleUi();
         this.stopBreathPacer();
         this.resetMetricsOnlyToNA();
         this.hasActiveSignalSamples = false;
@@ -703,6 +928,10 @@ class TriageAppUI {
         (diag.rawLuma !== undefined && diag.rawLuma >= 12 && diag.rawLuma < 65));
     this.cameraPillFrame.classList.toggle('low-light-fill', shouldGlowFill);
     document.getElementById('app-shell')?.classList.toggle('low-light-screen-assist', shouldGlowFill);
+    if (this.lowLightBadge) {
+      this.lowLightBadge.style.display = shouldGlowFill ? 'inline-flex' : 'none';
+    }
+    this.syncTorchToggleUi();
 
     if (diag.isAcceptable) {
       this.clearQualityDropTimer();
@@ -817,25 +1046,32 @@ class TriageAppUI {
     }
   }
 
-  private async handleScanComplete(telemetry: VitalsTelemetry): Promise<void> {
+  private async handleScanComplete(rawTelemetry: VitalsTelemetry): Promise<void> {
     this.clearQualityDropTimer();
     this.isCalculationFrozen = false;
 
-    const hrValid = telemetry.heartRateBpm > 0;
+    // Normalize monotonic timestamps (< 1e12 ms) to real Unix epoch ms for accurate History & Baseline deltas
+    const telemetry: VitalsTelemetry =
+      !Number.isFinite(rawTelemetry.timestamp) || rawTelemetry.timestamp < 1_000_000_000_000
+        ? { ...rawTelemetry, timestamp: Date.now() }
+        : rawTelemetry;
+
+    const hrValid = Number.isFinite(telemetry.heartRateBpm) && telemetry.heartRateBpm > 0;
     this.hrEl.className = 'card-big-num';
     this.hrEl.textContent = hrValid ? Math.round(telemetry.heartRateBpm).toString() : 'N/A';
     this.hrUnitEl.textContent = hrValid ? 'BPM' : '';
 
+    const rrValid = Number.isFinite(telemetry.respirationRateRpm) && telemetry.respirationRateRpm > 0;
     this.rrEl.className = 'card-big-num';
-    this.rrEl.textContent =
-      telemetry.respirationRateRpm > 0 ? Math.round(telemetry.respirationRateRpm).toString() : 'N/A';
-    this.rrUnitEl.textContent = telemetry.respirationRateRpm > 0 ? 'RPM' : '';
+    this.rrEl.textContent = rrValid ? Math.round(telemetry.respirationRateRpm).toString() : 'N/A';
+    this.rrUnitEl.textContent = rrValid ? 'RPM' : '';
 
-    const sqiPct = Math.round(telemetry.sqiScore * 100);
+    const sqiValid = Number.isFinite(telemetry.sqiScore) && telemetry.sqiScore >= 0;
+    const sqiPct = sqiValid ? Math.round(telemetry.sqiScore * 100) : 0;
     this.sqiEl.className = 'card-big-num';
-    this.sqiEl.textContent = `${sqiPct}%`;
-    this.sqiUnitEl.textContent = 'SQI';
-    this.qualityTextEl.textContent = `Signal Quality: ${sqiPct}%`;
+    this.sqiEl.textContent = sqiValid ? `${sqiPct}%` : 'N/A';
+    this.sqiUnitEl.textContent = sqiValid ? 'SQI' : '';
+    this.qualityTextEl.textContent = sqiValid ? `Signal Quality: ${sqiPct}%` : 'Signal Quality: N/A';
 
     if (this.currentMode === 'finger' || !telemetry.hasFacialLandmarks) {
       this.asymmetryEl.textContent = this.currentMode === 'finger' ? 'N/A' : 'Optical Only';
@@ -880,9 +1116,10 @@ class TriageAppUI {
         telemetry.coherenceScore !== undefined ? `${telemetry.coherenceScore}%` : 'N/A';
     }
     if (this.drawerBaselineVal) {
-      if (baseline && baseline.timeSinceBaselineMs > 0) {
-        const sign = baseline.deltaHeartRateBpm > 0 ? '+' : '';
-        this.drawerBaselineVal.textContent = `${sign}${Math.round(baseline.deltaHeartRateBpm)} BPM`;
+      if (previous && previous.telemetry.heartRateBpm > 0 && hrValid && baseline) {
+        const roundedDelta = Math.round(baseline.deltaHeartRateBpm);
+        const sign = roundedDelta > 0 ? '+' : '';
+        this.drawerBaselineVal.textContent = `${sign}${roundedDelta} BPM`;
       } else {
         this.drawerBaselineVal.textContent = 'Baseline Set';
       }
@@ -896,12 +1133,17 @@ class TriageAppUI {
     baseline: VitalsBaselineDelta | undefined,
     speakNow: boolean
   ): Promise<void> {
+    const seq = ++this.guidanceRequestSeq;
     const guidance = await getTriageGuidance({
       telemetry,
       mode: this.currentMode,
       baselineDelta: baseline,
       patientContext: this.selectedPatientContext,
     });
+
+    if (seq !== this.guidanceRequestSeq) {
+      return;
+    }
 
     this.severityPill.textContent = guidance.severityLevel;
     this.severityPill.className = `severity-pill ${guidance.severityLevel}`;
@@ -919,41 +1161,79 @@ class TriageAppUI {
     this.companionDrawer.style.display = 'block';
 
     if (speakNow) {
-      speakGuidance(this.latestGuidanceSpeechText);
+      this.startGuidanceSpeech(this.latestGuidanceSpeechText);
+    }
+  }
+
+  private setShareButtonFeedback(labelText: string): void {
+    const labelEl = this.btnShareReport?.querySelector('.btn-icon-label');
+    if (!labelEl) return;
+    labelEl.textContent = labelText;
+    setTimeout(() => {
+      if (labelEl) labelEl.textContent = 'Share';
+    }, 1800);
+  }
+
+  private async copyTextFallback(text: string): Promise<boolean> {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback
+      }
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand('copy');
+      ta.remove();
+      return copied;
+    } catch {
+      return false;
     }
   }
 
   private async shareClinicalReport(): Promise<void> {
     if (!this.latestCompletedTelemetry) return;
     const t = this.latestCompletedTelemetry;
+    const asymLine =
+      this.currentMode === 'finger' || !t.hasFacialLandmarks
+        ? 'N/A (Finger/Optical mode)'
+        : `${t.strokeAsymmetryDelta.toFixed(3)}`;
+
     const lines = [
       'TriageLens Optical Vital Snapshot',
       `Date: ${new Date().toLocaleString()}`,
       `Mode: ${this.currentMode === 'face' ? 'Face rPPG' : 'Finger Capillary'}`,
-      `Heart Rate: ${t.heartRateBpm} BPM (${t.pulseRhythm ?? 'N/A'})`,
-      `Breathing: ${t.respirationRateRpm} RPM`,
+      `Heart Rate: ${t.heartRateBpm > 0 ? `${t.heartRateBpm} BPM` : 'N/A'} (${t.pulseRhythm ?? 'N/A'})`,
+      `Breathing: ${t.respirationRateRpm > 0 ? `${t.respirationRateRpm} RPM` : 'N/A'}`,
       `HRV RMSSD: ${t.hrvRmssdMs ?? 'N/A'} ms · Coherence: ${t.coherenceScore ?? 'N/A'}%`,
       `Vascular Tone: ${t.vascularTone ?? 'N/A'} (${t.crestTimeMs ?? '--'} ms)`,
-      `Stroke Symmetry Δ: ${t.strokeAsymmetryDelta}`,
+      `Stroke Symmetry Δ: ${asymLine}`,
       `Signal Quality: ${Math.round(t.sqiScore * 100)}%`,
       `Context: ${this.selectedPatientContext}`,
     ];
     const text = lines.join('\n');
 
-    try {
-      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
         await navigator.share({ title: 'TriageLens Vital Report', text });
-      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        if (this.btnShareReport) {
-          this.btnShareReport.textContent = 'Copied!';
-          setTimeout(() => {
-            if (this.btnShareReport) this.btnShareReport.textContent = 'Share';
-          }, 1800);
-        }
+        return;
+      } catch (err: any) {
+        // User explicitly cancelled share sheet -> do not overwrite clipboard
+        if (err?.name === 'AbortError') return;
       }
-    } catch {
-      // User dismissed share sheet cleanly
+    }
+
+    const copied = await this.copyTextFallback(text);
+    if (copied) {
+      this.setShareButtonFeedback('Copied!');
     }
   }
 
@@ -993,9 +1273,13 @@ class TriageAppUI {
     this.cameraStatusText.textContent = err.message || 'Sensor Error';
     this.qualityTextEl.textContent = 'Poor Signal / Error';
     this.statusDotEl.className = 'status-dot critical';
+    this.progressBar.style.width = '0%';
     this.btnPrimaryScan.textContent = 'Initiate Scan';
     this.btnPrimaryScan.classList.remove('scanning');
-    this.cameraPillFrame.classList.remove('scanning');
+    this.cameraPillFrame.classList.remove('scanning', 'has-video-frame', 'low-light-fill');
+    this.clearLowLightVisuals();
+    this.syncTorchToggleUi();
+    this.stopBreathPacer();
     this.resetMetricsOnlyToNA();
   }
 
@@ -1004,63 +1288,105 @@ class TriageAppUI {
     const sessions = listSessions(50);
     this.historyListEl.innerHTML = '';
 
-    if (sessions.length === 0) {
-      this.historyListEl.innerHTML = `
-        <div class="liquid-glass-card history-item" style="text-align:center; color:var(--text-tertiary); padding:24px;">
-          No recorded sessions yet. Complete a 15-second scan to log real baseline telemetry.
-        </div>
-      `;
+    const hasSessions = sessions.length > 0;
+    if (this.btnExportHistory) this.btnExportHistory.disabled = !hasSessions;
+    if (this.btnClearHistory) this.btnClearHistory.disabled = !hasSessions;
+    if (!hasSessions) {
+      this.resetClearConfirmState();
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'liquid-glass-card history-item history-empty-state';
+      emptyCard.textContent = 'No recorded sessions yet. Complete a 15-second scan to log real baseline telemetry.';
+      this.historyListEl.appendChild(emptyCard);
       return;
     }
 
-    const validHrs = sessions.filter((s) => s.telemetry.heartRateBpm > 0).map((s) => s.telemetry.heartRateBpm);
+    const validHrs = sessions
+      .filter((s) => Number.isFinite(s.telemetry.heartRateBpm) && s.telemetry.heartRateBpm > 0)
+      .map((s) => s.telemetry.heartRateBpm);
+    const validRrs = sessions
+      .filter((s) => Number.isFinite(s.telemetry.respirationRateRpm) && s.telemetry.respirationRateRpm > 0)
+      .map((s) => s.telemetry.respirationRateRpm);
+
     if (validHrs.length > 0) {
       const avgHr = Math.round(validHrs.reduce((a, b) => a + b, 0) / validHrs.length);
-      const avgRr = Math.round(
-        sessions.reduce((a, s) => a + (s.telemetry.respirationRateRpm || 0), 0) / sessions.length
-      );
+      const avgRrText =
+        validRrs.length > 0
+          ? `${Math.round(validRrs.reduce((a, b) => a + b, 0) / validRrs.length)} RPM`
+          : 'N/A';
+
       const banner = document.createElement('div');
       banner.className = 'liquid-glass-card baseline-summary-banner';
-      banner.innerHTML = `
-        <div class="history-item-top">
-          <span class="history-item-title">Your Resting Baseline (${sessions.length} scans)</span>
-          <span class="history-item-sqi">${avgHr} BPM</span>
-        </div>
-        <div class="history-item-meta">Average Breathing: ${avgRr} RPM · Longitudinal on-device tracking active</div>
-      `;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'history-item-top';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'history-item-title';
+      titleSpan.textContent = `Your Resting Baseline (${sessions.length} ${sessions.length === 1 ? 'scan' : 'scans'})`;
+      const hrSpan = document.createElement('span');
+      hrSpan.className = 'history-item-sqi';
+      hrSpan.textContent = `${avgHr} BPM`;
+      topRow.append(titleSpan, hrSpan);
+
+      const metaDiv = document.createElement('div');
+      metaDiv.className = 'history-item-meta';
+      metaDiv.textContent = `Average Breathing: ${avgRrText} · Longitudinal on-device tracking active`;
+
+      banner.append(topRow, metaDiv);
       this.historyListEl.appendChild(banner);
     }
 
     sessions.forEach((s) => {
       const card = document.createElement('div');
       card.className = 'liquid-glass-card history-item';
-      const dateStr = new Date(s.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' });
-      const timeStr = new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const modeLabel = s.mode === 'face' ? 'Face rPPG' : 'Finger Capillary';
-      const hrStr = s.telemetry.heartRateBpm > 0 ? `${Math.round(s.telemetry.heartRateBpm)} BPM` : 'N/A';
-      const rrStr = s.telemetry.respirationRateRpm > 0 ? `${Math.round(s.telemetry.respirationRateRpm)} RPM` : 'N/A';
-      const sqiStr = `${Math.round(s.telemetry.sqiScore * 100)}% SQI`;
-      const toneStr = s.telemetry.vascularTone && s.telemetry.vascularTone !== 'N/A'
-        ? ` · Vascular: ${s.telemetry.vascularTone}`
-        : '';
-      const cohStr = s.telemetry.coherenceScore !== undefined ? ` · Coherence: ${s.telemetry.coherenceScore}%` : '';
 
-      card.innerHTML = `
-        <div class="history-item-top">
-          <span class="history-item-title">${modeLabel} · ${hrStr}</span>
-          <span class="history-item-sqi">${sqiStr}</span>
-        </div>
-        <div class="history-item-meta">
-          ${dateStr} at ${timeStr} · Breathing: ${rrStr}${toneStr}${cohStr}
-        </div>
-      `;
+      const tsValid = Number.isFinite(s.timestamp) && s.timestamp >= 1_000_000_000_000;
+      const dateObj = tsValid ? new Date(s.timestamp) : null;
+      const dateStr = dateObj ? dateObj.toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'Recent';
+      const timeStr = dateObj ? dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+
+      const modeLabel = s.mode === 'face' ? 'Face rPPG' : 'Finger Capillary';
+      const hrStr = Number.isFinite(s.telemetry.heartRateBpm) && s.telemetry.heartRateBpm > 0
+        ? `${Math.round(s.telemetry.heartRateBpm)} BPM`
+        : 'N/A';
+      const rrStr = Number.isFinite(s.telemetry.respirationRateRpm) && s.telemetry.respirationRateRpm > 0
+        ? `${Math.round(s.telemetry.respirationRateRpm)} RPM`
+        : 'N/A';
+      const sqiStr = Number.isFinite(s.telemetry.sqiScore)
+        ? `${Math.round(s.telemetry.sqiScore * 100)}% SQI`
+        : 'N/A';
+      const toneStr = s.telemetry.vascularTone && s.telemetry.vascularTone !== 'N/A'
+        ? ` · Vascular: ${String(s.telemetry.vascularTone)}`
+        : '';
+      const cohStr = Number.isFinite(s.telemetry.coherenceScore)
+        ? ` · Coherence: ${s.telemetry.coherenceScore}%`
+        : '';
+
+      const topRow = document.createElement('div');
+      topRow.className = 'history-item-top';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'history-item-title';
+      titleSpan.textContent = `${modeLabel} · ${hrStr}`;
+      const sqiSpan = document.createElement('span');
+      sqiSpan.className = 'history-item-sqi';
+      sqiSpan.textContent = sqiStr;
+      topRow.append(titleSpan, sqiSpan);
+
+      const metaDiv = document.createElement('div');
+      metaDiv.className = 'history-item-meta';
+      const when = timeStr ? `${dateStr} at ${timeStr}` : dateStr;
+      metaDiv.textContent = `${when} · Breathing: ${rrStr}${toneStr}${cohStr}`;
+
+      card.append(topRow, metaDiv);
       this.historyListEl.appendChild(card);
     });
   }
 
   private exportHistoryJson(): void {
     const sessions = listSessions();
-    const blob = new Blob([JSON.stringify(sessions, null, 2)], { type: 'application/json' });
+    if (sessions.length === 0) return;
+
+    const payload = JSON.stringify(sessions, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1068,7 +1394,14 @@ class TriageAppUI {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    if (this.btnExportHistory) {
+      this.btnExportHistory.textContent = 'Exported';
+      setTimeout(() => {
+        if (this.btnExportHistory) this.btnExportHistory.textContent = 'Export';
+      }, 1500);
+    }
   }
 
   private async refreshDiagnostics(): Promise<void> {
@@ -1239,10 +1572,32 @@ class TriageAppUI {
       this.modalBtnInstall.addEventListener('click', () => this.executePendingUpdate());
     }
 
+    if (this.updateModalBackdrop) {
+      this.updateModalBackdrop.addEventListener('click', (e) => {
+        if (e.target === this.updateModalBackdrop) {
+          this.closeUpdateModal();
+        }
+      });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.updateModalBackdrop?.style.display === 'flex') {
+          this.closeUpdateModal();
+        } else if (this.companionDrawer?.style.display === 'block') {
+          this.companionDrawer.style.display = 'none';
+          this.stopGuidanceSpeech();
+        }
+      }
+    });
+
     // Native bridge custom event listeners
     window.addEventListener('onUpdateDownloadStarted', () => {
       if (this.modalDownloadProgressContainer) {
         this.modalDownloadProgressContainer.style.display = 'flex';
+      }
+      if (this.modalDownloadProgressTrack) {
+        this.modalDownloadProgressTrack.style.display = 'block';
       }
       if (this.modalDownloadStatusLabel) {
         this.modalDownloadStatusLabel.textContent = 'Downloading APK update via Android Manager...';
@@ -1254,6 +1609,9 @@ class TriageAppUI {
     });
 
     window.addEventListener('onUpdateDownloadComplete', () => {
+      if (this.modalDownloadProgressTrack) {
+        this.modalDownloadProgressTrack.style.display = 'none';
+      }
       if (this.modalDownloadStatusLabel) {
         this.modalDownloadStatusLabel.textContent = 'Download complete! Opening package installer...';
       }
@@ -1269,6 +1627,12 @@ class TriageAppUI {
 
     window.addEventListener('onUpdateError', (e: any) => {
       const msg = e?.detail || 'An error occurred during update';
+      if (this.modalDownloadProgressContainer) {
+        this.modalDownloadProgressContainer.style.display = 'flex';
+      }
+      if (this.modalDownloadProgressTrack) {
+        this.modalDownloadProgressTrack.style.display = 'none';
+      }
       if (this.modalDownloadStatusLabel) {
         this.modalDownloadStatusLabel.textContent = `Update Error: ${msg}`;
       }
@@ -1278,9 +1642,14 @@ class TriageAppUI {
       }
     });
 
-    // Check again when app comes back to foreground
+    // Cleanly pause/stop active scan & speech when backgrounded; refresh update permission on resume
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'hidden') {
+        if (this.coordinator.isScanRunning() || this.isStartingScan) {
+          this.stopScan();
+        }
+        this.stopGuidanceSpeech();
+      } else if (document.visibilityState === 'visible') {
         this.refreshUpdateStatus();
       }
     });
@@ -1346,7 +1715,12 @@ class TriageAppUI {
       this.activePendingUpdate = res;
       this.refreshUpdateStatus();
 
-      if (res.hasUpdate) {
+      if (res.checkFailed) {
+        if (this.updateStatusMsgEl) {
+          this.updateStatusMsgEl.textContent = 'Failed to check for updates. Check connection.';
+          this.updateStatusMsgEl.style.color = 'var(--accent-red)';
+        }
+      } else if (res.hasUpdate) {
         if (this.updateStatusMsgEl) {
           this.updateStatusMsgEl.textContent = `Update available: v${res.latestVersion}. Tap below to install.`;
           this.updateStatusMsgEl.style.color = 'var(--accent-green)';
@@ -1378,7 +1752,11 @@ class TriageAppUI {
 
     // Populate release notes
     this.modalNotesList.innerHTML = '';
-    result.releaseNotes.forEach((note) => {
+    const notes = Array.isArray(result.releaseNotes) ? result.releaseNotes : [];
+    if (this.modalReleaseNotesBox) {
+      this.modalReleaseNotesBox.style.display = notes.length > 0 ? 'block' : 'none';
+    }
+    notes.forEach((note) => {
       const li = document.createElement('li');
       li.textContent = note;
       this.modalNotesList.appendChild(li);
@@ -1394,6 +1772,9 @@ class TriageAppUI {
 
     if (this.modalDownloadProgressContainer) {
       this.modalDownloadProgressContainer.style.display = 'none';
+    }
+    if (this.modalDownloadProgressTrack) {
+      this.modalDownloadProgressTrack.style.display = 'block';
     }
 
     if (this.modalBtnInstall) {
@@ -1425,11 +1806,17 @@ class TriageAppUI {
       if (this.modalDownloadProgressContainer) {
         this.modalDownloadProgressContainer.style.display = 'flex';
       }
+      if (this.modalDownloadProgressTrack) {
+        this.modalDownloadProgressTrack.style.display = 'none';
+      }
       return;
     }
 
     if (this.modalDownloadProgressContainer) {
       this.modalDownloadProgressContainer.style.display = 'flex';
+    }
+    if (this.modalDownloadProgressTrack) {
+      this.modalDownloadProgressTrack.style.display = 'block';
     }
     if (this.modalDownloadStatusLabel) {
       this.modalDownloadStatusLabel.textContent = 'Starting download...';
@@ -1445,4 +1832,14 @@ class TriageAppUI {
 
 document.addEventListener('DOMContentLoaded', () => {
   new TriageAppUI();
+
+  // Register offline Service Worker in web/PWA contexts only (never inside Capacitor native WebView)
+  if (
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    !UpdateService.isNativeAndroid() &&
+    (window.location.protocol === 'https:' || window.location.hostname === 'localhost')
+  ) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
 });

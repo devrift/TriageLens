@@ -476,6 +476,565 @@ describe('Engine Integration & Subsystem Tests', () => {
       const diag = manager.getDiagnostics();
       expect(diag.active).toBe(false);
       expect(diag.torchOn).toBe(false);
+      expect(diag.facingMode).toBeNull();
+    });
+  });
+
+  describe('CameraStreamManager Race Safety, Fallbacks, & EV Limits', () => {
+    function createMockTrack(opts: {
+      torch?: boolean;
+      evMin?: number;
+      evMax?: number;
+      evStep?: number;
+      deviceId?: string;
+      width?: number;
+      height?: number;
+      frameRate?: number;
+    } = {}) {
+      const applied: any[] = [];
+      let readyState: MediaStreamTrackState = 'live';
+      const track: any = {
+        kind: 'video',
+        get readyState() {
+          return readyState;
+        },
+        stop: vi.fn(() => {
+          readyState = 'ended';
+        }),
+        getCapabilities: () => ({
+          torch: opts.torch ?? false,
+          exposureCompensation:
+            opts.evMin !== undefined
+              ? { min: opts.evMin, max: opts.evMax ?? 0, step: opts.evStep ?? 0.5 }
+              : undefined,
+        }),
+        getSettings: () => ({
+          deviceId: opts.deviceId ?? 'dev-default',
+          width: opts.width ?? 640,
+          height: opts.height ?? 480,
+          frameRate: opts.frameRate ?? 30,
+        }),
+        applyConstraints: vi.fn(async (c: any) => {
+          applied.push(c);
+        }),
+        _applied: applied,
+      };
+      return track;
+    }
+
+    function createMockStream(track: any): MediaStream {
+      return {
+        get active() {
+          return track.readyState !== 'ended';
+        },
+        getTracks: () => [track],
+        getVideoTracks: () => [track],
+      } as unknown as MediaStream;
+    }
+
+    it('handles rapid face <-> finger switch without "stream request superseded" crash and disposes stale track', async () => {
+      let resolveFace!: (s: MediaStream) => void;
+      let resolveFinger!: (s: MediaStream) => void;
+      const faceTrack = createMockTrack({ deviceId: 'front-1' });
+      const fingerTrack = createMockTrack({ torch: true, evMin: -2, evMax: 2, evStep: 0.5, deviceId: 'back-main' });
+      const faceStream = createMockStream(faceTrack);
+      const fingerStream = createMockStream(fingerTrack);
+
+      let callCount = 0;
+      vi.stubGlobal('navigator', {
+        mediaDevices: {
+          getUserMedia: vi.fn(() => {
+            callCount++;
+            if (callCount === 1) {
+              return new Promise<MediaStream>((res) => {
+                resolveFace = res;
+              });
+            }
+            return new Promise<MediaStream>((res) => {
+              resolveFinger = res;
+            });
+          }),
+        },
+      });
+
+      try {
+        const manager = new CameraStreamManager();
+        const videoEl = { srcObject: null, play: vi.fn(async () => {}) } as unknown as HTMLVideoElement;
+
+        const facePromise = manager.startFaceStream(videoEl);
+        const fingerPromise = manager.startFingerStream(videoEl);
+
+        // Resolve face AFTER finger was already requested, then resolve finger
+        resolveFace(faceStream);
+        resolveFinger(fingerStream);
+
+        const [res1, res2] = await Promise.all([facePromise, fingerPromise]);
+        expect(faceTrack.stop).toHaveBeenCalled();
+        expect(res1).toBe(fingerStream);
+        expect(res2).toBe(fingerStream);
+        expect(manager.getStream()).toBe(fingerStream);
+        expect(manager.getDiagnostics().facingMode).toBe('environment');
+        expect(manager.getDiagnostics().active).toBe(true);
+        expect(manager.isTorchOn()).toBe(true);
+
+        manager.stopStream(videoEl);
+        expect(fingerTrack.stop).toHaveBeenCalled();
+        expect(manager.getDiagnostics().active).toBe(false);
+        expect(manager.getDiagnostics().facingMode).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('falls back to ranked camera enumeration avoiding ultra-wide/macro rear lenses when facingMode fails', async () => {
+      const rearMainTrack = createMockTrack({ torch: true, deviceId: 'cam-back-main', width: 320, height: 240 });
+      const rearMainStream = createMockStream(rearMainTrack);
+      const requestedDeviceIds: string[] = [];
+
+      vi.stubGlobal('navigator', {
+        mediaDevices: {
+          enumerateDevices: vi.fn(async () => [
+            { kind: 'videoinput', deviceId: 'cam-front', label: 'Front Selfie Camera' },
+            { kind: 'videoinput', deviceId: 'cam-macro', label: 'Back Macro Camera' },
+            { kind: 'videoinput', deviceId: 'cam-ultrawide', label: 'Rear Ultra-Wide 0.5x' },
+            { kind: 'videoinput', deviceId: 'cam-back-main', label: 'Back Main Camera2 0' },
+          ]),
+          getUserMedia: vi.fn(async (constraints: any) => {
+            const devId = constraints?.video?.deviceId?.exact;
+            if (!devId) {
+              const err = new Error('Overconstrained');
+              err.name = 'OverconstrainedError';
+              throw err;
+            }
+            requestedDeviceIds.push(devId);
+            return rearMainStream;
+          }),
+        },
+      });
+
+      try {
+        const manager = new CameraStreamManager();
+        const videoEl = { srcObject: null, play: vi.fn(async () => {}) } as unknown as HTMLVideoElement;
+        const stream = await manager.startFingerStream(videoEl);
+        expect(stream).toBe(rearMainStream);
+        expect(requestedDeviceIds[0]).toBe('cam-back-main');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('snaps EV compensation to hardware step bounds and rejects ended tracks safely', async () => {
+      const manager = new CameraStreamManager();
+      const track = createMockTrack({ torch: true, evMin: -2.0, evMax: 2.0, evStep: 0.5 });
+      const okFingerEv = await manager.applyFingerExposureControl(track, 0.38);
+      expect(okFingerEv).toBe(true);
+      const appliedEv = track._applied[0].advanced[0].exposureCompensation;
+      expect(appliedEv).toBeLessThanOrEqual(0);
+      expect(appliedEv).toBeGreaterThanOrEqual(-2.0);
+      expect(Math.abs(appliedEv * 2 - Math.round(appliedEv * 2))).toBeLessThan(1e-6);
+
+      track.stop();
+      expect(await manager.applyTorchSafely(track, true)).toBe(false);
+      expect(await manager.applyFingerExposureControl(track, 0.2)).toBe(false);
+    });
+
+    it('disposes late-resolving stream tracks when getUserMedia times out', async () => {
+      vi.useFakeTimers();
+      let resolveLate!: (s: MediaStream) => void;
+      const lateTrack = createMockTrack();
+      const lateStream = createMockStream(lateTrack);
+
+      vi.stubGlobal('navigator', {
+        mediaDevices: {
+          getUserMedia: vi.fn(
+            () =>
+              new Promise<MediaStream>((res) => {
+                resolveLate = res;
+              })
+          ),
+        },
+      });
+
+      try {
+        const manager = new CameraStreamManager();
+        const p = (manager as any).getUserMediaWithTimeout({ video: true }, 1000);
+        const caught = p.catch((e: any) => e);
+        await vi.advanceTimersByTimeAsync(1005);
+        const err = await caught;
+        expect(err).toBeInstanceOf(CameraStreamError);
+
+        // Late resolution must automatically stop tracks so hardware does not leak
+        resolveLate(lateStream);
+        await Promise.resolve();
+        expect(lateTrack.stop).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it('never attaches an ended track if rear-camera torch upgrade probe and restore both fail', async () => {
+      const initialTrack = createMockTrack({ torch: false, deviceId: 'cam-back-ultrawide' });
+      const initialStream = createMockStream(initialTrack);
+
+      vi.stubGlobal('navigator', {
+        mediaDevices: {
+          enumerateDevices: vi.fn(async () => [
+            { kind: 'videoinput', deviceId: 'cam-back-ultrawide', label: 'Back Ultra-Wide' },
+            { kind: 'videoinput', deviceId: 'cam-back-main', label: 'Back Main Camera' },
+          ]),
+          getUserMedia: vi.fn(async (constraints: any) => {
+            if (!constraints?.video?.deviceId && constraints?.video?.facingMode === 'environment' && initialTrack.readyState === 'live') {
+              return initialStream;
+            }
+            throw new Error('ISP busy');
+          }),
+        },
+      });
+
+      try {
+        const manager = new CameraStreamManager();
+        const videoEl = { srcObject: null, play: vi.fn(async () => {}) } as unknown as HTMLVideoElement;
+        await expect(manager.startFingerStream(videoEl)).rejects.toBeInstanceOf(CameraStreamError);
+        expect(videoEl.srcObject).toBeNull();
+        expect(manager.getDiagnostics().active).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe('FaceMeshEngine Lighting, Aspect Ratio, & Forehead ROI Hardening', () => {
+    it('maintains FAST stroke asymmetry stability under 16:9 aspect ratio head roll', () => {
+      // Build symmetric face in isotropic metric space, then map into 16:9 normalized coords
+      const ar = 16 / 9;
+      const rollRad = (22 * Math.PI) / 180; // 22 deg roll
+      const rot = (x: number, y: number): { x: number; y: number; z: number } => {
+        const rx = x * Math.cos(rollRad) - y * Math.sin(rollRad);
+        const ry = x * Math.sin(rollRad) + y * Math.cos(rollRad);
+        return { x: 0.5 + rx / ar, y: 0.5 + ry, z: 0 };
+      };
+
+      const landmarks: any[] = new Array(468).fill(null).map(() => ({ x: 0.5, y: 0.5, z: 0 }));
+      landmarks[33] = rot(-0.12, -0.08);
+      landmarks[263] = rot(0.12, -0.08);
+      landmarks[168] = rot(0.0, -0.07);
+      landmarks[152] = rot(0.0, 0.22);
+      landmarks[61] = rot(-0.08, 0.11);
+      landmarks[291] = rot(0.08, 0.11);
+
+      const asym = FaceMeshEngine.calculateStrokeAsymmetry(landmarks, ar);
+      expect(asym).toBeLessThan(0.01);
+
+      // Introduce real unilateral mouth droop -> clearly detected
+      landmarks[291] = rot(0.08, 0.16);
+      const droopAsym = FaceMeshEngine.calculateStrokeAsymmetry(landmarks, ar);
+      expect(droopAsym).toBeGreaterThan(0.15);
+    });
+
+    it('boosts dim forehead skin without clipping channels past 245 or destroying R/G/B ratios', () => {
+      const engine = new FaceMeshEngine();
+      // Dim warm skin where R is much brighter than G/B (R=115, G=50, B=35 => rawLuma ~ 67.7)
+      const pixelData = new Uint8ClampedArray(64 * 64 * 4);
+      for (let i = 0; i < 64 * 64; i++) {
+        const off = i * 4;
+        pixelData[off] = 115;
+        pixelData[off + 1] = 50;
+        pixelData[off + 2] = 35;
+        pixelData[off + 3] = 255;
+      }
+
+      (engine as any).offscreenCanvas = { width: 64, height: 64 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: pixelData }),
+      };
+
+      const res = engine.extractOpticalCenterForeheadRgb({ videoWidth: 640, videoHeight: 480 } as any, 640, 480);
+      expect(res.isTrackingValid).toBe(true);
+      expect(res.lowLightBoostActive).toBe(true);
+      expect(res.foreheadRgb[0]).toBeLessThanOrEqual(245);
+      // Preserves original R/G ratio (115/50 = 2.3) cleanly without clipping R flat at 255
+      expect(res.foreheadRgb[0] / res.foreheadRgb[1]).toBeCloseTo(115 / 50, 2);
+      // Fixed 64x64 canvas must NOT have resized to 640x480
+      expect((engine as any).offscreenCanvas.width).toBe(64);
+    });
+
+    it('returns [0, 0, 0] safely when forehead landmarks lie off-screen', () => {
+      const engine = new FaceMeshEngine();
+      (engine as any).offscreenCanvas = { width: 64, height: 64 };
+      (engine as any).offscreenCtx = {
+        drawImage: vi.fn(),
+        getImageData: vi.fn(),
+      };
+      const offscreenLandmarks: any[] = new Array(468).fill({ x: 0.5, y: -0.2, z: 0 });
+      const rgb = engine.extractForeheadRgb({} as any, offscreenLandmarks, 640, 480);
+      expect(rgb).toEqual([0, 0, 0]);
+    });
+
+    it('falls back to optical forehead tracking and disables hung MediaPipe send() after hang limit', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+      const engine = new FaceMeshEngine();
+      const pixelData = new Uint8ClampedArray(64 * 64 * 4);
+      for (let i = 0; i < 64 * 64; i++) {
+        const off = i * 4;
+        pixelData[off] = 175;
+        pixelData[off + 1] = 120;
+        pixelData[off + 2] = 95;
+        pixelData[off + 3] = 255;
+      }
+
+      (engine as any).offscreenCanvas = { width: 64, height: 64 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: pixelData }),
+      };
+
+      // Simulate MediaPipe that succeeded once and then hangs forever on send()
+      (engine as any).isInitialized = true;
+      (engine as any).isMediaPipeDisabled = false;
+      (engine as any).hasSucceededOnce = true;
+      (engine as any).faceMesh = {
+        send: vi.fn(() => new Promise(() => {})),
+        close: () => {},
+      };
+
+      const video = { readyState: 4, videoWidth: 640, videoHeight: 480 } as HTMLVideoElement;
+
+      try {
+        // Frame 1 times out at 350ms and falls back cleanly to optical skin tracking
+        const p1 = engine.processFrame(video);
+        await vi.advanceTimersByTimeAsync(360);
+        const r1 = await p1;
+        expect(r1?.isTrackingValid).toBe(true);
+        expect(r1?.hasLandmarks).toBe(false);
+
+        // After > 1000ms elapsed with hung send(), MediaPipe is disabled cleanly without deadlock
+        await vi.advanceTimersByTimeAsync(750);
+        const r2 = await engine.processFrame(video);
+        expect(r2?.isTrackingValid).toBe(true);
+        expect(engine.getDiagnosticStatus().fallbackActive).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('FingerEngine Diverse Skin Tones, Glare Masking, & Continuity', () => {
+    it('supports dark melanin / dim-torch finger frames without flattening green pulsatile signal', () => {
+      const engine = new FingerEngine();
+      const mkFrame = (r: number, g: number, b: number) => {
+        const px = new Uint8ClampedArray(32 * 32 * 4);
+        for (let i = 0; i < 32 * 32; i++) {
+          const o = i * 4;
+          px[o] = r;
+          px[o + 1] = g;
+          px[o + 2] = b;
+          px[o + 3] = 255;
+        }
+        return px;
+      };
+
+      let activeData = mkFrame(48, 22, 12);
+      (engine as any).offscreenCanvas = { width: 32, height: 32 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: activeData }),
+      };
+
+      const s1 = engine.sampleFingerFrame({ videoWidth: 320, videoHeight: 240 } as any);
+      expect(s1.isFingerPlaced).toBe(true);
+      const val1 = s1.signalValue;
+
+      // Green drops by 2 counts during systolic blood volume peak -> signalValue must increase smoothly
+      activeData = mkFrame(48, 20, 12);
+      const s2 = engine.sampleFingerFrame({ videoWidth: 320, videoHeight: 240 } as any);
+      expect(s2.isFingerPlaced).toBe(true);
+      expect(s2.signalValue).toBeGreaterThan(val1);
+    });
+
+    it('has zero DC step jump when green crosses 100 under bright LED flash', () => {
+      const engine = new FingerEngine();
+      const mkFrame = (r: number, g: number, b: number) => {
+        const px = new Uint8ClampedArray(32 * 32 * 4);
+        for (let i = 0; i < 32 * 32; i++) {
+          const o = i * 4;
+          px[o] = r;
+          px[o + 1] = g;
+          px[o + 2] = b;
+          px[o + 3] = 255;
+        }
+        return px;
+      };
+
+      let activeData = mkFrame(210, 99, 60);
+      (engine as any).offscreenCanvas = { width: 32, height: 32 };
+      (engine as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: activeData }),
+      };
+
+      const below100 = engine.sampleFingerFrame({ videoWidth: 320, videoHeight: 240 } as any).signalValue;
+      activeData = mkFrame(210, 101, 60);
+      const above100 = engine.sampleFingerFrame({ videoWidth: 320, videoHeight: 240 } as any).signalValue;
+
+      expect(Math.abs(below100 - above100)).toBeLessThan(0.02);
+    });
+  });
+
+  describe('TriageCoordinator Epoch Timestamps, Async Races, Variable FPS, & Zero-Mock', () => {
+    it('returns 0 (never hardcoded 16.0) for estimateRespirationRate on insufficient or flat signals', () => {
+      const coordinator = new TriageCoordinator();
+      expect(coordinator.estimateRespirationRate([1, 2, 3], 30)).toBe(0);
+      expect(coordinator.estimateRespirationRate(new Array(300).fill(5.0), 30)).toBe(0);
+    });
+
+    it('cancels pending startScan cleanly when stopProcessing() is called before camera resolves', async () => {
+      const coordinator = new TriageCoordinator();
+      let resolveCam!: (s: MediaStream) => void;
+      const track = { kind: 'video', readyState: 'live', stop: vi.fn(), getCapabilities: () => ({}) };
+      const stream = { active: true, getTracks: () => [track], getVideoTracks: () => [track] } as unknown as MediaStream;
+
+      vi.spyOn(coordinator.getCameraManager(), 'startFaceStream').mockImplementation(
+        () =>
+          new Promise<MediaStream>((res) => {
+            resolveCam = res;
+          })
+      );
+
+      const startP = coordinator.startScan('face', {} as HTMLVideoElement);
+      expect(coordinator.getState()).toBe('STARTING');
+
+      coordinator.stopProcessing();
+      expect(coordinator.getState()).toBe('IDLE');
+
+      resolveCam(stream);
+      await startP;
+
+      expect(coordinator.getState()).toBe('IDLE');
+      expect(coordinator.isScanRunning()).toBe(false);
+    });
+
+    it('completes 15 FPS throttled finger scan with epoch-ms Date.now() timestamp and accurate 72 BPM HR', async () => {
+      const coordinator = new TriageCoordinator({
+        scanDurationMs: 12000,
+        calibrationDurationMs: 1000,
+        sampleRateHz: 30,
+        minLumaThreshold: 80,
+      });
+
+      let completed: any = null;
+      coordinator.onScanComplete = (t) => {
+        completed = t;
+      };
+
+      const hrHz = 72 / 60; // 1.2 Hz
+      const rrHz = 15 / 60; // 0.25 Hz
+      const originalPerf = globalThis.performance;
+      let mockTime = 1000;
+      (globalThis as any).performance = { now: () => mockTime };
+
+      try {
+        (coordinator as any).attachedVideoEl = { videoWidth: 320, videoHeight: 240, readyState: 4 };
+        (coordinator as any).isRunning = true;
+        (coordinator as any).mode = 'finger';
+        (coordinator as any).fingerEngine = {
+          sampleFingerFrame: () => {
+            const tSec = (mockTime - 1000) / 1000;
+            const pulse = Math.sin(2 * Math.PI * hrHz * tSec) + 0.5 * Math.sin(2 * Math.PI * rrHz * tSec);
+            const g = 55 - 2.5 * pulse;
+            return {
+              rgb: [195, g, 35],
+              luma: 140,
+              isFingerPlaced: true,
+              isPlacementValid: true,
+              signalValue: -(g / 195),
+              timestamp: mockTime,
+            };
+          },
+          reset: () => {},
+          destroy: () => {},
+        };
+
+        (coordinator as any).transitionTo('CALIBRATING');
+
+        // Simulate throttled 15 FPS (66.67ms steps) across calibration + 12s scan
+        const dtMs = 1000 / 15;
+        for (let i = 0; i < 210 && coordinator.getState() !== 'COMPLETE'; i++) {
+          mockTime = 1000 + i * dtMs;
+          await (coordinator as any).processLoop();
+        }
+
+        expect(coordinator.getState()).toBe('COMPLETE');
+        expect(completed).not.toBeNull();
+        expect(completed.timestamp).toBeGreaterThan(1_700_000_000_000);
+        expect(Math.abs(completed.heartRateBpm - 72)).toBeLessThanOrEqual(2.5);
+        expect(Math.abs(completed.respirationRateRpm - 15)).toBeLessThanOrEqual(2.0);
+        expect(completed.hasFacialLandmarks).toBe(false);
+      } finally {
+        coordinator.destroy();
+        (globalThis as any).performance = originalPerf;
+      }
+    });
+
+    it('recovers from transient <1.5s finger slip and suppresses false POOR_SNR during 6-7s FFT fill settle', async () => {
+      const coordinator = new TriageCoordinator({
+        scanDurationMs: 15000,
+        calibrationDurationMs: 100,
+        sampleRateHz: 30,
+        minLumaThreshold: 80,
+      });
+
+      const originalPerf = globalThis.performance;
+      let mockTime = 1000;
+      (globalThis as any).performance = { now: () => mockTime };
+
+      try {
+        (coordinator as any).transitionTo('ACQUIRING');
+        (coordinator as any).attachedVideoEl = { videoWidth: 320, videoHeight: 240 };
+        (coordinator as any).isRunning = true;
+        (coordinator as any).mode = 'finger';
+
+        let fingerOn = true;
+        (coordinator as any).fingerEngine = {
+          sampleFingerFrame: () =>
+            fingerOn
+              ? { rgb: [195, 55, 35], luma: 140, isFingerPlaced: true, isPlacementValid: true, signalValue: -0.28, timestamp: mockTime }
+              : { rgb: [10, 10, 10], luma: 10, isFingerPlaced: false, isPlacementValid: false, signalValue: 0, timestamp: mockTime },
+          reset: () => {},
+          destroy: () => {},
+        };
+
+        // Simulate full FFT buffer transiently dipping to 0.08 SQI during first 1.2s of buffer fill
+        (coordinator as any).sqiEngine = {
+          isBufferFull: () => true,
+          push: () => {},
+          reset: () => {},
+          evaluate: () => ({ sqi: 0.08, snrDb: -8, peakFreqHz: 1.2 }),
+        };
+
+        // Frame 1 at t=1000 sets sqiBufferFullSince=1000; transient low SQI < 1500ms must not abort
+        await (coordinator as any).processLoop();
+        mockTime = 2000;
+        await (coordinator as any).processLoop();
+        expect(coordinator.getState()).toBe('ACQUIRING');
+
+        // Simulate 900ms partial finger slip (<1500ms watchdog), then recovery
+        fingerOn = false;
+        mockTime = 2100;
+        await (coordinator as any).processLoop();
+        mockTime = 3000;
+        await (coordinator as any).processLoop();
+        expect(coordinator.getState()).toBe('ACQUIRING');
+
+        fingerOn = true;
+        mockTime = 3100;
+        await (coordinator as any).processLoop();
+        expect(coordinator.getState()).toBe('ACQUIRING');
+      } finally {
+        coordinator.destroy();
+        (globalThis as any).performance = originalPerf;
+      }
     });
   });
 });

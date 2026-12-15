@@ -55,7 +55,12 @@ export class BiquadFilter {
     const y = this.b0 * safeX + this.w1;
     this.w1 = this.b1 * safeX - this.a1 * y + this.w2;
     this.w2 = this.b2 * safeX - this.a2 * y;
-    return Number.isFinite(y) ? y : 0.0;
+    if (!Number.isFinite(y) || !Number.isFinite(this.w1) || !Number.isFinite(this.w2)) {
+      this.w1 = 0.0;
+      this.w2 = 0.0;
+      return 0.0;
+    }
+    return y;
   }
 
   /**
@@ -67,33 +72,55 @@ export class BiquadFilter {
   }
 
   /**
-   * Factory method: Creates a 4th-order Butterworth bandpass filter configured for:
+   * Factory method: Creates a zero-allocation Butterworth bandpass cascade configured for:
    *   - Sampling Frequency (fs): 30.0 Hz
-   *   - Passband: [0.75 Hz, 3.0 Hz] (45 to 180 BPM)
-   * 
-   * Implemented as a cascade of two second-order Direct Form II Transposed biquad sections.
-   * Analytical coefficients derived via Bilinear Transformation with frequency pre-warping.
+   *   - Passband: [0.68 Hz, 3.15 Hz] (~41 to 189 BPM)
+   *
+   * Implemented as a cascade of 4th-order Butterworth highpass (0.68 Hz, -24 dB/oct
+   * respiratory/motion suppression) followed by 4th-order Butterworth lowpass (3.15 Hz,
+   * -24 dB/oct high-frequency flicker suppression), derived analytically via Bilinear
+   * Transformation with frequency pre-warping.
    */
   public static createButterworthBandpass30Hz(): BiquadCascade {
-    // Section 1 coefficients (Q = 1.30656 pole pair mapped to digital z-plane, [0.70 Hz, 2.90 Hz])
-    const section1: BiquadCoefficients = {
-      b0: 0.1215173912910731,
-      b1: 0.0,
-      b2: -0.1215173912910731,
-      a1: -1.8292526682595407,
-      a2: 0.8548864958743286,
-    };
+    const fs = 30.0;
+    const poles4 = [-2.0 * Math.cos((5.0 * Math.PI) / 8.0), -2.0 * Math.cos((7.0 * Math.PI) / 8.0)];
+    const sections: BiquadFilter[] = [];
 
-    // Section 2 coefficients (Q = 0.541196 pole pair mapped to digital z-plane, [0.70 Hz, 2.90 Hz])
-    const section2: BiquadCoefficients = {
-      b0: 0.32646591876561937,
-      b1: 0.0,
-      b2: -0.32646591876561937,
-      a1: -1.382362317762067,
-      a2: 0.6101412896841377,
-    };
+    // 4th-order Butterworth Highpass at 0.68 Hz (suppresses <=0.55 Hz respiratory RIIV & baseline drift)
+    const kHigh = Math.tan((Math.PI * 0.68) / fs);
+    const kHigh2 = kHigh * kHigh;
+    for (let i = 0; i < poles4.length; i++) {
+      const q = poles4[i];
+      const norm = 1.0 / (1.0 + q * kHigh + kHigh2);
+      sections.push(
+        new BiquadFilter({
+          b0: norm,
+          b1: -2.0 * norm,
+          b2: norm,
+          a1: 2.0 * (kHigh2 - 1.0) * norm,
+          a2: (1.0 - q * kHigh + kHigh2) * norm,
+        })
+      );
+    }
 
-    return new BiquadCascade([new BiquadFilter(section1), new BiquadFilter(section2)]);
+    // 4th-order Butterworth Lowpass at 3.15 Hz (flat passband through 185 BPM, strong >5 Hz rejection)
+    const kLow = Math.tan((Math.PI * 3.15) / fs);
+    const kLow2 = kLow * kLow;
+    for (let i = 0; i < poles4.length; i++) {
+      const q = poles4[i];
+      const norm = 1.0 / (1.0 + q * kLow + kLow2);
+      sections.push(
+        new BiquadFilter({
+          b0: kLow2 * norm,
+          b1: 2.0 * kLow2 * norm,
+          b2: kLow2 * norm,
+          a1: 2.0 * (kLow2 - 1.0) * norm,
+          a2: (1.0 - q * kLow + kLow2) * norm,
+        })
+      );
+    }
+
+    return new BiquadCascade(sections);
   }
 }
 
@@ -153,10 +180,12 @@ export class UniformResampler {
   private lastPushedTimestamp: number = -1e9;
 
   constructor(targetFsHz: number = 30.0, capacity: number = 256) {
-    this.targetDeltaMs = 1000.0 / targetFsHz;
-    this.capacity = capacity;
-    this.timestamps = new Float64Array(capacity);
-    this.values = new Float64Array(capacity);
+    const safeFs = Number.isFinite(targetFsHz) && targetFsHz > 0.0 ? targetFsHz : 30.0;
+    const safeCap = Number.isFinite(capacity) && capacity >= 4 ? Math.floor(capacity) : 256;
+    this.targetDeltaMs = 1000.0 / safeFs;
+    this.capacity = safeCap;
+    this.timestamps = new Float64Array(safeCap);
+    this.values = new Float64Array(safeCap);
   }
 
   public reset(): void {
@@ -203,12 +232,13 @@ export class UniformResampler {
       }
     }
 
-    // Guard 2: Bursty gap recovery (if camera paused/frozen for > 500ms)
-    if (this.isInitialized && timestamp - this.lastPushedTimestamp > 500.0) {
-      // Re-anchor uniform clock to avoid generating hundreds of stale interpolated frames
+    // Guard 2: Bursty gap recovery (if camera paused/frozen for > 500ms, even before init)
+    if (this.count > 0 && timestamp - this.lastPushedTimestamp > 500.0) {
+      // Re-anchor uniform clock to avoid generating runaway stale interpolated frames
       this.nextUniformTimestamp = timestamp + this.targetDeltaMs;
       this.head = 0;
       this.count = 0;
+      this.isInitialized = false;
     }
 
     this.lastPushedTimestamp = timestamp;
@@ -239,7 +269,7 @@ export class UniformResampler {
 
     // Produce all uniform samples that can be interpolated up to the latest timestamp
     let producedCount = 0;
-    const maxProducesPerCall = 30; // Safety clamp against runaway loops
+    const maxProducesPerCall = Math.max(30, Math.ceil(550.0 / this.targetDeltaMs));
 
     while (this.count >= 2 && producedCount < maxProducesPerCall) {
       const latestIdx = (this.head + this.count - 1) % this.capacity;
@@ -301,6 +331,173 @@ export class UniformResampler {
         } else {
           break;
         }
+      }
+    }
+  }
+}
+
+/**
+ * Phase-Synchronized RGB Uniform Grid Resampler
+ *
+ * Resamples non-uniformly timestamped [R, G, B] frames onto a single strictly uniform
+ * grid (default 30.0 Hz) so all three color channels remain phase-aligned at identical
+ * timestamps for Plane-Orthogonal-to-Skin (POS) chrominance projection.
+ *
+ * Eliminates differential inter-channel phase lag under 15-60 FPS hardware jitter,
+ * duplicate timestamps, backward timestamps, and >500ms camera stalls.
+ */
+export class UniformRgbResampler {
+  private readonly targetDeltaMs: number;
+  private readonly capacity: number;
+  private readonly timestamps: Float64Array;
+  private readonly rValues: Float64Array;
+  private readonly gValues: Float64Array;
+  private readonly bValues: Float64Array;
+  private head: number = 0;
+  private count: number = 0;
+
+  private nextUniformTimestamp: number = -1;
+  private isInitialized: boolean = false;
+  private lastPushedTimestamp: number = -1e9;
+
+  constructor(targetFsHz: number = 30.0, capacity: number = 256) {
+    const safeFs = Number.isFinite(targetFsHz) && targetFsHz > 0.0 ? targetFsHz : 30.0;
+    const safeCap = Number.isFinite(capacity) && capacity >= 4 ? Math.floor(capacity) : 256;
+    this.targetDeltaMs = 1000.0 / safeFs;
+    this.capacity = safeCap;
+    this.timestamps = new Float64Array(safeCap);
+    this.rValues = new Float64Array(safeCap);
+    this.gValues = new Float64Array(safeCap);
+    this.bValues = new Float64Array(safeCap);
+  }
+
+  public reset(): void {
+    this.head = 0;
+    this.count = 0;
+    this.nextUniformTimestamp = -1;
+    this.isInitialized = false;
+    this.lastPushedTimestamp = -1e9;
+    this.timestamps.fill(0);
+    this.rValues.fill(0);
+    this.gValues.fill(0);
+    this.bValues.fill(0);
+  }
+
+  public push(
+    timestamp: number,
+    r: number,
+    g: number,
+    b: number,
+    outputCallback: (uniformTs: number, uR: number, uG: number, uB: number) => void
+  ): void {
+    if (!Number.isFinite(timestamp)) {
+      return;
+    }
+
+    const prevIdx = this.count > 0 ? (this.head + this.count - 1) % this.capacity : 0;
+    const safeR = Number.isFinite(r) ? r : (this.count > 0 ? this.rValues[prevIdx] : 0.0);
+    const safeG = Number.isFinite(g) ? g : (this.count > 0 ? this.gValues[prevIdx] : 0.0);
+    const safeB = Number.isFinite(b) ? b : (this.count > 0 ? this.bValues[prevIdx] : 0.0);
+
+    if (this.count > 0) {
+      if (timestamp < this.lastPushedTimestamp) {
+        return;
+      }
+      if (timestamp === this.lastPushedTimestamp) {
+        this.rValues[prevIdx] = safeR;
+        this.gValues[prevIdx] = safeG;
+        this.bValues[prevIdx] = safeB;
+        return;
+      }
+      if (timestamp - this.lastPushedTimestamp > 500.0) {
+        this.nextUniformTimestamp = timestamp + this.targetDeltaMs;
+        this.head = 0;
+        this.count = 0;
+        this.isInitialized = false;
+      }
+    }
+
+    this.lastPushedTimestamp = timestamp;
+
+    const insertIdx = (this.head + this.count) % this.capacity;
+    if (this.count === this.capacity) {
+      this.timestamps[this.head] = timestamp;
+      this.rValues[this.head] = safeR;
+      this.gValues[this.head] = safeG;
+      this.bValues[this.head] = safeB;
+      this.head = (this.head + 1) % this.capacity;
+    } else {
+      this.timestamps[insertIdx] = timestamp;
+      this.rValues[insertIdx] = safeR;
+      this.gValues[insertIdx] = safeG;
+      this.bValues[insertIdx] = safeB;
+      this.count++;
+    }
+
+    if (!this.isInitialized) {
+      if (this.count >= 2) {
+        this.nextUniformTimestamp = this.timestamps[this.head] + this.targetDeltaMs;
+        this.isInitialized = true;
+      } else {
+        return;
+      }
+    }
+
+    let producedCount = 0;
+    const maxProducesPerCall = Math.max(30, Math.ceil(550.0 / this.targetDeltaMs));
+
+    while (this.count >= 2 && producedCount < maxProducesPerCall) {
+      const latestIdx = (this.head + this.count - 1) % this.capacity;
+      const latestTs = this.timestamps[latestIdx];
+      if (this.nextUniformTimestamp > latestTs) {
+        break;
+      }
+
+      let found = false;
+      let idxA = 0;
+      let idxB = 0;
+      let tA = 0;
+      let tB = 0;
+
+      for (let i = 0; i < this.count - 1; i++) {
+        const a = (this.head + i) % this.capacity;
+        const bIdx = (this.head + i + 1) % this.capacity;
+        const currTA = this.timestamps[a];
+        const currTB = this.timestamps[bIdx];
+        if (currTA <= this.nextUniformTimestamp && this.nextUniformTimestamp <= currTB) {
+          idxA = a;
+          idxB = bIdx;
+          tA = currTA;
+          tB = currTB;
+          found = true;
+          break;
+        }
+      }
+
+      if (found) {
+        const span = tB - tA;
+        const mu = span > 1e-6 ? (this.nextUniformTimestamp - tA) / span : 0.0;
+        const uR = this.rValues[idxA] + mu * (this.rValues[idxB] - this.rValues[idxA]);
+        const uG = this.gValues[idxA] + mu * (this.gValues[idxB] - this.gValues[idxA]);
+        const uB = this.bValues[idxA] + mu * (this.bValues[idxB] - this.bValues[idxA]);
+
+        outputCallback(this.nextUniformTimestamp, uR, uG, uB);
+        producedCount++;
+        this.nextUniformTimestamp += this.targetDeltaMs;
+
+        while (this.count > 2) {
+          const nextOldestIdx = (this.head + 1) % this.capacity;
+          if (this.timestamps[nextOldestIdx] < this.nextUniformTimestamp - this.targetDeltaMs) {
+            this.head = nextOldestIdx;
+            this.count--;
+          } else {
+            break;
+          }
+        }
+      } else if (this.nextUniformTimestamp < this.timestamps[this.head]) {
+        this.nextUniformTimestamp += this.targetDeltaMs;
+      } else {
+        break;
       }
     }
   }
@@ -441,8 +638,8 @@ export class PlaneOrthogonalToSkin {
     const sigmaS1 = Math.sqrt(varS1 / currentCount);
     const sigmaS2 = Math.sqrt(varS2 / currentCount);
 
-    // 4. Tuning ratio alpha (guarded against zero-variance flat signals)
-    const alpha = sigmaS2 > 1e-6 ? sigmaS1 / (sigmaS2 + 1e-6) : 0.0;
+    // 4. Tuning ratio alpha (guarded against zero-variance flat signals and degenerate spikes)
+    const alpha = sigmaS2 > 1e-6 ? Math.min(10.0, sigmaS1 / (sigmaS2 + 1e-6)) : 0.0;
 
     // 5. Pulsatile signal for latest sample
     const latestIdx = currentCount - 1;
@@ -466,6 +663,7 @@ export class PlaneOrthogonalToSkin {
 export class PeakDetector {
   public static readonly WINDOW_W: number = 150;
   public static readonly ABSOLUTE_MIN_REFRACTORY_MS: number = 240.0; // allows up to 250 BPM
+  private static readonly IBI_HISTORY_CAPACITY: number = 64;
 
   private readonly samples: Float64Array = new Float64Array(PeakDetector.WINDOW_W);
   private readonly timestamps: Float64Array = new Float64Array(PeakDetector.WINDOW_W);
@@ -473,8 +671,10 @@ export class PeakDetector {
   private count: number = 0;
 
   private lastPeakTimestamp: number = -1e9;
+  private lastSampleTimestamp: number = -1e9;
   private runningTrough: number = 1e9;
-  private readonly ibiHistory: Float64Array = new Float64Array(32);
+  private readonly ibiHistory: Float64Array = new Float64Array(PeakDetector.IBI_HISTORY_CAPACITY);
+  private readonly ibiScratch: Float64Array = new Float64Array(PeakDetector.IBI_HISTORY_CAPACITY);
   private ibiCount: number = 0;
   private ibiHead: number = 0;
 
@@ -485,6 +685,7 @@ export class PeakDetector {
     this.head = 0;
     this.count = 0;
     this.lastPeakTimestamp = -1e9;
+    this.lastSampleTimestamp = -1e9;
     this.runningTrough = 1e9;
     this.ibiCount = 0;
     this.ibiHead = 0;
@@ -508,6 +709,10 @@ export class PeakDetector {
     if (!Number.isFinite(timestamp) || !Number.isFinite(sample)) {
       return null;
     }
+    if (this.count > 0 && timestamp <= this.lastSampleTimestamp) {
+      return null;
+    }
+    this.lastSampleTimestamp = timestamp;
 
     if (sample < this.runningTrough) {
       this.runningTrough = sample;
@@ -557,13 +762,14 @@ export class PeakDetector {
         varSum += diff * diff;
       }
       const std = Math.sqrt(varSum / this.count);
+      if (std < 1e-7) {
+        return null;
+      }
 
-      // Constraint 1: Amplitude Floor (mean + 0.35 * std)
+      // Constraint 1: Amplitude Floor (mean + 0.35 * std) & scale-invariant prominence check
       const threshold = mean + 0.35 * std;
-
-      // Prominence check against running trough
       const prominence = vMid - this.runningTrough;
-      const minProminence = Math.max(0.001, 0.4 * std);
+      const minProminence = Math.max(1e-6, 0.40 * std);
 
       // Constraint 2: Dynamic Refractory Lockout
       // Use 52% of median IBI to lockout dicrotic notches (which occur at ~35-45% of IBI)
@@ -576,14 +782,12 @@ export class PeakDetector {
 
       if (vMid > threshold && prominence >= minProminence && deltaT >= dynamicRefractoryMs) {
         // Sub-sample Parabolic Interpolation for exact peak timestamp vertex
-        // Parabola: y(x) = a*x^2 + b*x + c with vertex offset delta = (y0 - y2) / (2 * (y0 - 2*y1 + y2))
         const denom = vPrev - 2.0 * vMid + vNext;
         let subSampleOffsetSamples = 0.0;
         let interpolatedPeakValue = vMid;
 
         if (Math.abs(denom) > 1e-12) {
           subSampleOffsetSamples = (vPrev - vNext) / (2.0 * denom);
-          // Clamp offset to [-0.5, 0.5] samples
           subSampleOffsetSamples = Math.max(-0.5, Math.min(0.5, subSampleOffsetSamples));
           interpolatedPeakValue = vMid - (denom * subSampleOffsetSamples * subSampleOffsetSamples);
         }
@@ -593,31 +797,47 @@ export class PeakDetector {
         const nominalDt = (tNext - tPrev) / 2.0;
         const exactPeakTimestamp = tMid + subSampleOffsetSamples * nominalDt;
 
-        if (this.lastPeakTimestamp > 0) {
+        if (this.lastPeakTimestamp > -1e8) {
           const exactIbi = exactPeakTimestamp - this.lastPeakTimestamp;
           if (exactIbi >= 240.0 && exactIbi <= 2500.0) {
-            // Outlier check: if we already have stable history, reject ectopic beats or noise spikes
             const isOutlier = medianIbiEstimate > 0 &&
               (exactIbi < 0.60 * medianIbiEstimate || exactIbi > 1.65 * medianIbiEstimate);
 
             if (!isOutlier || this.ibiCount < 3) {
-              const ibiInsert = (this.ibiHead + this.ibiCount) % this.ibiHistory.length;
-              if (this.ibiCount === this.ibiHistory.length) {
+              const cap = PeakDetector.IBI_HISTORY_CAPACITY;
+              const ibiInsert = (this.ibiHead + this.ibiCount) % cap;
+              if (this.ibiCount === cap) {
                 this.ibiHistory[this.ibiHead] = exactIbi;
-                this.ibiHead = (this.ibiHead + 1) % this.ibiHistory.length;
+                this.ibiHead = (this.ibiHead + 1) % cap;
               } else {
                 this.ibiHistory[ibiInsert] = exactIbi;
                 this.ibiCount++;
               }
 
-              // Update median BPM
-              this.currentBpm = this.calculateMedianBpm();
+              this.currentBpm = this.calculateTrimmedBpm();
+              this.lastPeakTimestamp = exactPeakTimestamp;
+              this.runningTrough = vMid;
+            } else if (exactIbi > 1.65 * medianIbiEstimate) {
+              // Missed beat: re-anchor peak timestamp without polluting IBI history
+              this.lastPeakTimestamp = exactPeakTimestamp;
+              this.runningTrough = vMid;
+              return null;
+            } else {
+              // Short premature noise spike: preserve previous lastPeakTimestamp
+              return null;
             }
+          } else {
+            if (exactIbi > 2500.0) {
+              this.lastPeakTimestamp = exactPeakTimestamp;
+              this.runningTrough = vMid;
+            }
+            return null;
           }
+        } else {
+          this.lastPeakTimestamp = exactPeakTimestamp;
+          this.runningTrough = vMid;
         }
 
-        this.lastPeakTimestamp = exactPeakTimestamp;
-        this.runningTrough = vMid; // reset trough tracking from new peak
         this.lastDetectedPeak = { timestamp: exactPeakTimestamp, value: interpolatedPeakValue };
 
         return {
@@ -691,29 +911,48 @@ export class PeakDetector {
     };
   }
 
+  private getSortedIbiView(): Float64Array {
+    const len = this.ibiHistory.length;
+    for (let i = 0; i < this.ibiCount; i++) {
+      this.ibiScratch[i] = this.ibiHistory[(this.ibiHead + i) % len];
+    }
+    const view = this.ibiScratch.subarray(0, this.ibiCount);
+    view.sort();
+    return view;
+  }
+
   private getMedianIbi(): number {
     if (this.ibiCount === 0) return 0.0;
-
-    const scratch = new Float64Array(this.ibiCount);
-    for (let i = 0; i < this.ibiCount; i++) {
-      const idx = (this.ibiHead + i) % this.ibiHistory.length;
-      scratch[i] = this.ibiHistory[idx];
-    }
-    scratch.sort();
-
+    const view = this.getSortedIbiView();
     const mid = Math.floor(this.ibiCount / 2);
     return this.ibiCount % 2 === 0
-      ? (scratch[mid - 1] + scratch[mid]) / 2.0
-      : scratch[mid];
+      ? (view[mid - 1] + view[mid]) / 2.0
+      : view[mid];
   }
 
   /**
-   * Compute median of recorded IBIs and derive BPM = 60000 / median(IBI)
+   * Compute 15% trimmed mean of recorded IBIs (robust to outliers while avoiding
+   * arcsine median bias under respiratory sinus arrhythmia) and derive BPM.
    */
-  private calculateMedianBpm(): number {
-    const medianIbi = this.getMedianIbi();
-    if (medianIbi < 1e-4) return 0.0;
-    const bpm = 60000.0 / medianIbi;
+  private calculateTrimmedBpm(): number {
+    if (this.ibiCount === 0) return 0.0;
+    const view = this.getSortedIbiView();
+    let targetIbi: number;
+    if (this.ibiCount < 5) {
+      const mid = Math.floor(this.ibiCount / 2);
+      targetIbi = this.ibiCount % 2 === 0 ? (view[mid - 1] + view[mid]) / 2.0 : view[mid];
+    } else {
+      const trim = Math.floor(this.ibiCount * 0.15);
+      let sum = 0.0;
+      let cnt = 0;
+      for (let i = trim; i < this.ibiCount - trim; i++) {
+        sum += view[i];
+        cnt++;
+      }
+      targetIbi = cnt > 0 ? sum / cnt : view[Math.floor(this.ibiCount / 2)];
+    }
+    if (targetIbi < 1e-4) return 0.0;
+    const bpm = 60000.0 / targetIbi;
     return Number.isFinite(bpm) ? bpm : 0.0;
   }
 }
@@ -731,30 +970,31 @@ export class PeakDetector {
  */
 export class SignalQualityIndex {
   public static readonly FFT_SIZE: number = 256;
+  private static readonly MAX_HISTORY: number = 512;
+  private static readonly PAD_FFT_SIZE: number = 1024;
 
-  private readonly buffer: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE);
+  private readonly buffer: Float64Array = new Float64Array(SignalQualityIndex.MAX_HISTORY);
   private head: number = 0;
   private count: number = 0;
 
-  // Pre-allocated FFT work arrays
-  private readonly real: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE);
-  private readonly imag: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE);
-  private readonly power: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE / 2);
-  private readonly hanningWindow: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE);
+  // Pre-allocated 1024-pt zero-padded FFT work arrays (zero allocation per evaluate)
+  private readonly real: Float64Array = new Float64Array(SignalQualityIndex.PAD_FFT_SIZE);
+  private readonly imag: Float64Array = new Float64Array(SignalQualityIndex.PAD_FFT_SIZE);
+  private readonly power: Float64Array = new Float64Array(SignalQualityIndex.PAD_FFT_SIZE / 2);
+  private readonly hanningWindow256: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE);
 
   // Precomputed FFT bit-reversal and twiddle tables
-  private readonly bitRev: Uint16Array = new Uint16Array(SignalQualityIndex.FFT_SIZE);
-  private readonly cosTable: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE / 2);
-  private readonly sinTable: Float64Array = new Float64Array(SignalQualityIndex.FFT_SIZE / 2);
+  private readonly bitRev: Uint16Array = new Uint16Array(SignalQualityIndex.PAD_FFT_SIZE);
+  private readonly cosTable: Float64Array = new Float64Array(SignalQualityIndex.PAD_FFT_SIZE / 2);
+  private readonly sinTable: Float64Array = new Float64Array(SignalQualityIndex.PAD_FFT_SIZE / 2);
 
   constructor() {
-    const N = SignalQualityIndex.FFT_SIZE;
-    // Precompute Hanning window
-    for (let i = 0; i < N; i++) {
-      this.hanningWindow[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (N - 1)));
+    const winLen = SignalQualityIndex.FFT_SIZE;
+    for (let i = 0; i < winLen; i++) {
+      this.hanningWindow256[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (winLen - 1)));
     }
 
-    // Precompute bit reversal indices
+    const N = SignalQualityIndex.PAD_FFT_SIZE;
     const bits = Math.round(Math.log2(N));
     for (let i = 0; i < N; i++) {
       let rev = 0;
@@ -766,7 +1006,6 @@ export class SignalQualityIndex {
       this.bitRev[i] = rev;
     }
 
-    // Precompute twiddle factors
     for (let i = 0; i < N / 2; i++) {
       this.cosTable[i] = Math.cos((-2.0 * Math.PI * i) / N);
       this.sinTable[i] = Math.sin((-2.0 * Math.PI * i) / N);
@@ -781,11 +1020,11 @@ export class SignalQualityIndex {
 
   public push(sample: number): void {
     const safeSample = Number.isFinite(sample) ? sample : 0.0;
-    const N = SignalQualityIndex.FFT_SIZE;
-    const insertIdx = (this.head + this.count) % N;
-    if (this.count === N) {
+    const cap = SignalQualityIndex.MAX_HISTORY;
+    const insertIdx = (this.head + this.count) % cap;
+    if (this.count === cap) {
       this.buffer[this.head] = safeSample;
-      this.head = (this.head + 1) % N;
+      this.head = (this.head + 1) % cap;
     } else {
       this.buffer[insertIdx] = safeSample;
       this.count++;
@@ -793,38 +1032,41 @@ export class SignalQualityIndex {
   }
 
   public isBufferFull(): boolean {
-    return this.count === SignalQualityIndex.FFT_SIZE;
+    return this.count >= SignalQualityIndex.FFT_SIZE;
   }
 
-  /**
-   * Evaluate Power Spectral Density and return SQI and SNR.
-   * 
-   * @param fs Sampling rate in Hz (default: 30.0)
-   */
-  public evaluate(fs: number = 30.0): { sqi: number; snrDb: number; peakFreqHz: number } {
-    const N = SignalQualityIndex.FFT_SIZE;
-    if (this.count < N) {
-      return { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
-    }
+  private evaluateSlice(
+    startOffsetFromHead: number,
+    len: number,
+    fs: number
+  ): { sqi: number; snrDb: number; peakFreqHz: number } {
+    const cap = SignalQualityIndex.MAX_HISTORY;
+    const N = SignalQualityIndex.PAD_FFT_SIZE;
 
-    // 1. Remove DC offset and apply Hanning window
+    // 1. Remove DC offset and apply Hanning window into zero-padded 1024-pt bit-reversed buffer
     let sum = 0.0;
-    for (let i = 0; i < N; i++) {
-      const idx = (this.head + i) % N;
-      sum += this.buffer[idx];
+    for (let i = 0; i < len; i++) {
+      sum += this.buffer[(this.head + startOffsetFromHead + i) % cap];
     }
-    const mean = sum / N;
+    const mean = sum / len;
+
+    this.real.fill(0);
+    this.imag.fill(0);
 
     let hasVariance = false;
-    for (let i = 0; i < N; i++) {
-      const idx = (this.head + i) % N;
-      const centered = this.buffer[idx] - mean;
+    const winDenom = len > 1 ? len - 1 : 1;
+    const isStandard256 = len === SignalQualityIndex.FFT_SIZE;
+
+    for (let i = 0; i < len; i++) {
+      const centered = this.buffer[(this.head + startOffsetFromHead + i) % cap] - mean;
       if (Math.abs(centered) > 1e-6) {
         hasVariance = true;
       }
+      const w = isStandard256
+        ? this.hanningWindow256[i]
+        : 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / winDenom));
       const rev = this.bitRev[i];
-      this.real[rev] = centered * this.hanningWindow[i];
-      this.imag[rev] = 0.0;
+      this.real[rev] = centered * w;
     }
 
     if (!hasVariance) {
@@ -832,10 +1074,10 @@ export class SignalQualityIndex {
     }
 
     // 2. In-place Cooley-Tukey Radix-2 FFT
-    for (let len = 2; len <= N; len <<= 1) {
-      const halfLen = len >> 1;
-      const step = N / len;
-      for (let i = 0; i < N; i += len) {
+    for (let lenStep = 2; lenStep <= N; lenStep <<= 1) {
+      const halfLen = lenStep >> 1;
+      const step = N / lenStep;
+      for (let i = 0; i < N; i += lenStep) {
         for (let j = 0; j < halfLen; j++) {
           const tableIdx = j * step;
           const u_r = this.real[i + j];
@@ -867,15 +1109,15 @@ export class SignalQualityIndex {
       this.power[k] = r * r + im * im;
     }
 
-    const df = fs / N; // 30 / 256 = 0.1171875 Hz
+    const df = fs / N; // ~0.0293 Hz (1.76 BPM) at 30 Hz
 
-    // 4. Identify peak frequency bin in physiological cardiac range [0.65 Hz, 3.20 Hz] (39 to 192 BPM)
+    // 4. Identify peak frequency bin in physiological cardiac range [0.62 Hz, 3.20 Hz] (37.2 to 192 BPM)
     let maxPower = -1.0;
     let peakBin = -1;
 
     for (let k = 0; k < halfN; k++) {
       const freq = k * df;
-      if (freq >= 0.65 && freq <= 3.20) {
+      if (freq >= 0.62 && freq <= 3.20) {
         if (this.power[k] > maxPower) {
           maxPower = this.power[k];
           peakBin = k;
@@ -887,42 +1129,90 @@ export class SignalQualityIndex {
       return { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
     }
 
-    // Sub-bin quadratic interpolation around peakBin for continuous frequency resolution
+    // Sub-harmonic disambiguation: if dominant peak is > 1.35 Hz, check if 0.5*f is a genuine fundamental peak
+    const rawPeakFreq = peakBin * df;
+    if (rawPeakFreq > 1.35) {
+      const halfTarget = rawPeakFreq * 0.5;
+      if (halfTarget >= 0.62) {
+        const halfCenter = Math.round(halfTarget / df);
+        let bestSubP = 0.0;
+        let bestSubBin = -1;
+        for (let k = Math.max(1, halfCenter - 2); k <= Math.min(halfN - 2, halfCenter + 2); k++) {
+          if (this.power[k] > bestSubP && this.power[k] >= this.power[k - 1] && this.power[k] >= this.power[k + 1]) {
+            bestSubP = this.power[k];
+            bestSubBin = k;
+          }
+        }
+        if (bestSubBin > 0 && bestSubP > 0.58 * maxPower) {
+          peakBin = bestSubBin;
+          maxPower = bestSubP;
+        }
+      }
+    }
+
+    // Sub-bin magnitude parabolic interpolation around peakBin
     let refinedPeakBin = peakBin;
     if (peakBin > 0 && peakBin < halfN - 1) {
-      const pPrev = this.power[peakBin - 1];
-      const pMid = this.power[peakBin];
-      const pNext = this.power[peakBin + 1];
-      const denom = pPrev - 2.0 * pMid + pNext;
+      const mPrev = Math.sqrt(this.power[peakBin - 1]);
+      const mMid = Math.sqrt(this.power[peakBin]);
+      const mNext = Math.sqrt(this.power[peakBin + 1]);
+      const denom = mPrev - 2.0 * mMid + mNext;
       if (Math.abs(denom) > 1e-12) {
-        const deltaBin = (pPrev - pNext) / (2.0 * denom);
+        const deltaBin = (mPrev - mNext) / (2.0 * denom);
         refinedPeakBin = peakBin + Math.max(-0.5, Math.min(0.5, deltaBin));
       }
     }
 
-    const fCardiac = refinedPeakBin * df;
+    const peakFreqHz = refinedPeakBin * df;
 
-    // 5. Integrate signal band power: [fCardiac - 0.2, fCardiac + 0.2] and harmonic [2*fCardiac - 0.2, 2*fCardiac + 0.2]
+    // Bessel FM sideband centroid disambiguation (for strong respiratory sinus arrhythmia at high HR)
+    const kLo = Math.max(1, Math.floor((peakFreqHz - 0.32) / df));
+    const kHi = Math.min(halfN - 2, Math.ceil((peakFreqHz + 0.32) / df));
+    let hasSideband = false;
+    for (let k = kLo; k <= kHi; k++) {
+      if (
+        Math.abs(k - peakBin) >= 4 &&
+        this.power[k] > 0.35 * maxPower &&
+        this.power[k] >= this.power[k - 1] &&
+        this.power[k] >= this.power[k + 1]
+      ) {
+        hasSideband = true;
+        break;
+      }
+    }
+
+    let fCardiac = peakFreqHz;
+    if (hasSideband) {
+      const cLo = Math.max(1, Math.floor((peakFreqHz - 0.36) / df));
+      const cHi = Math.min(halfN - 1, Math.ceil((peakFreqHz + 0.36) / df));
+      let wSum = 0.0;
+      let wfSum = 0.0;
+      for (let k = cLo; k <= cHi; k++) {
+        const freq = k * df;
+        if (freq >= 0.60 && freq <= 3.25 && this.power[k] > 0.12 * maxPower) {
+          wSum += this.power[k];
+          wfSum += this.power[k] * freq;
+        }
+      }
+      if (wSum > 0.0) {
+        fCardiac = wfSum / wSum;
+      }
+    }
+
+    // 5. Integrate signal band power: fundamental [fCardiac - 0.30, +0.30] and 1st harmonic [2*fCardiac - 0.30, +0.30]
     let pSignal = 0.0;
     let pTotal = 0.0;
-
     const fHarmonic = 2.0 * fCardiac;
 
     for (let k = 0; k < halfN; k++) {
       const freq = k * df;
       const p = this.power[k];
 
-      // Total power across [0.5 Hz, 5.0 Hz]
       if (freq >= 0.5 && freq <= 5.0) {
         pTotal += p;
       }
 
-      // Fundamental band [f_cardiac - 0.28 Hz, f_cardiac + 0.28 Hz] (captures natural HRV spread)
-      const inFundamental = Math.abs(freq - fCardiac) <= 0.28;
-      // First harmonic band [2 * f_cardiac - 0.28 Hz, 2 * f_cardiac + 0.28 Hz]
-      const inHarmonic = Math.abs(freq - fHarmonic) <= 0.28;
-
-      if (inFundamental || inHarmonic) {
+      if (Math.abs(freq - fCardiac) <= 0.30 || Math.abs(freq - fHarmonic) <= 0.30) {
         pSignal += p;
       }
     }
@@ -940,6 +1230,155 @@ export class SignalQualityIndex {
       snrDb: Number.isFinite(snrDb) ? snrDb : -99.0,
       peakFreqHz: fCardiac,
     };
+  }
+
+  /**
+   * Evaluate Power Spectral Density and return SQI, SNR, and cardiac frequency.
+   * When >= 360 samples have been accumulated, compares the full steady-state window
+   * against the trailing 256-sample window to average out RSA modulation while still
+   * recovering cleanly if an earlier segment had a dropout.
+   *
+   * @param fs Sampling rate in Hz (default: 30.0)
+   */
+  public evaluate(fs: number = 30.0): { sqi: number; snrDb: number; peakFreqHz: number } {
+    const safeFs = Number.isFinite(fs) && fs > 0.0 ? fs : 30.0;
+    if (this.count < SignalQualityIndex.FFT_SIZE) {
+      return { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
+    }
+
+    const recentEval = this.evaluateSlice(
+      this.count - SignalQualityIndex.FFT_SIZE,
+      SignalQualityIndex.FFT_SIZE,
+      safeFs
+    );
+
+    if (this.count >= 360) {
+      const skip = Math.min(45, this.count - SignalQualityIndex.FFT_SIZE);
+      const fullEval = this.evaluateSlice(skip, this.count - skip, safeFs);
+      if (fullEval.sqi >= recentEval.sqi - 0.12 && fullEval.sqi >= 0.35) {
+        return fullEval;
+      }
+    }
+
+    return recentEval;
+  }
+}
+
+/**
+ * Dual-Domain Clinical Heart Rate Fusion (ANSI/AAMI EC13 & ISO 80601-2-61)
+ *
+ * Combines temporal IBI-derived BPM with spectral PSD cardiac frequency,
+ * weighting temporal IBIs according to rhythm regularity (CV) and rejecting
+ * spectral/peak divergence outliers on low-SNR or dark phototype signals.
+ */
+export function fuseHeartRateEstimates(
+  peakBpm: number,
+  fftBpm: number,
+  sqi: number,
+  ibiStats?: { count: number; coefficientOfVariation: number }
+): number {
+  const fftValid = Number.isFinite(fftBpm) && fftBpm >= 37.0 && fftBpm <= 205.0;
+  const peakValid = Number.isFinite(peakBpm) && peakBpm >= 35.0 && peakBpm <= 220.0;
+
+  if (fftValid) {
+    if (!peakValid) {
+      return fftBpm;
+    }
+
+    const delta = Math.abs(peakBpm - fftBpm);
+    const isRegular = ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.12;
+
+    if (delta <= 3.0) {
+      return isRegular ? 0.35 * peakBpm + 0.65 * fftBpm : 0.20 * peakBpm + 0.80 * fftBpm;
+    }
+
+    if (sqi >= 0.25) {
+      return fftBpm;
+    }
+
+    return isRegular ? 0.50 * peakBpm + 0.50 * fftBpm : fftBpm;
+  }
+
+  return peakValid ? peakBpm : 0.0;
+}
+
+/**
+ * Respiratory Rate Estimator via Low-Frequency Envelope Spectral Analysis
+ *
+ * Searches [0.11 Hz, 0.58 Hz] (6.6 to 34.8 RPM) with 0.005 Hz resolution
+ * and sub-bin parabolic interpolation. Returns 0.0 on invalid, short (<3s), or flat signals.
+ */
+export class RespirationEstimator {
+  public static estimate(samples: number[], fs: number = 30.0): number {
+    const safeFs = Number.isFinite(fs) && fs > 0.0 ? fs : 30.0;
+    const N = samples ? samples.length : 0;
+    if (N < Math.round(safeFs * 3)) {
+      return 0.0;
+    }
+
+    const fMin = 0.11;
+    const fMax = 0.58;
+    const fStep = 0.005;
+    const numSteps = Math.floor((fMax - fMin) / fStep) + 1;
+    const powerSpectrum = new Float64Array(numSteps);
+
+    let sum = 0.0;
+    let validCount = 0;
+    for (let i = 0; i < N; i++) {
+      if (Number.isFinite(samples[i])) {
+        sum += samples[i];
+        validCount++;
+      }
+    }
+    if (validCount < Math.round(safeFs * 3)) {
+      return 0.0;
+    }
+    const mean = sum / validCount;
+
+    let maxPower = -1.0;
+    let peakIdx = -1;
+    const denomWin = N > 1 ? N - 1 : 1;
+
+    for (let k = 0; k < numSteps; k++) {
+      const f = fMin + k * fStep;
+      let real = 0.0;
+      let imag = 0.0;
+      const omega = (2.0 * Math.PI * f) / safeFs;
+
+      for (let n = 0; n < N; n++) {
+        const s = Number.isFinite(samples[n]) ? samples[n] : mean;
+        const w = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * n) / denomWin));
+        const val = (s - mean) * w;
+        real += val * Math.cos(omega * n);
+        imag -= val * Math.sin(omega * n);
+      }
+
+      const p = real * real + imag * imag;
+      powerSpectrum[k] = p;
+      if (p > maxPower) {
+        maxPower = p;
+        peakIdx = k;
+      }
+    }
+
+    if (peakIdx < 0 || maxPower <= 1e-12) {
+      return 0.0;
+    }
+
+    let refinedFreqHz = fMin + peakIdx * fStep;
+    if (peakIdx > 0 && peakIdx < numSteps - 1) {
+      const pPrev = powerSpectrum[peakIdx - 1];
+      const pMid = powerSpectrum[peakIdx];
+      const pNext = powerSpectrum[peakIdx + 1];
+      const denom = pPrev - 2.0 * pMid + pNext;
+      if (Math.abs(denom) > 1e-12) {
+        const delta = (pPrev - pNext) / (2.0 * denom);
+        refinedFreqHz += Math.max(-0.5, Math.min(0.5, delta)) * fStep;
+      }
+    }
+
+    const rpm = refinedFreqHz * 60.0;
+    return Number.isFinite(rpm) ? Math.min(45.0, Math.max(6.0, rpm)) : 0.0;
   }
 }
 
@@ -959,48 +1398,99 @@ export class PulseMorphologyAnalyzer {
     vascularTone: 'Supple' | 'Normal' | 'Stiff' | 'N/A';
     coherenceScore: number | undefined;
   } {
-    if (!filteredSamples || filteredSamples.length < Math.round(fs * 2)) {
+    const safeFs = Number.isFinite(fs) && fs > 0.0 ? fs : 30.0;
+    if (!filteredSamples || filteredSamples.length < Math.round(safeFs * 2)) {
       return { crestTimeMs: undefined, vascularTone: 'N/A', coherenceScore: undefined };
     }
 
-    // Find robust amplitude scale to filter noise micro-ripples
-    let maxAbs = 0;
-    for (let i = 0; i < filteredSamples.length; i++) {
-      const a = Math.abs(filteredSamples[i]);
-      if (a > maxAbs) maxAbs = a;
+    const n = filteredSamples.length;
+    // Use robust 95th-percentile amplitude scale so single motion spikes or Infinity don't mask valid pulses
+    const absVals = new Float64Array(n);
+    let finiteCount = 0;
+    for (let i = 0; i < n; i++) {
+      const v = filteredSamples[i];
+      if (Number.isFinite(v)) {
+        absVals[finiteCount++] = Math.abs(v);
+      }
     }
-    const minSwing = maxAbs * 0.25;
+    if (finiteCount < Math.round(safeFs * 2)) {
+      return { crestTimeMs: undefined, vascularTone: 'N/A', coherenceScore: undefined };
+    }
+    const sortedAbs = absVals.subarray(0, finiteCount);
+    sortedAbs.sort();
+    const scaleAmp = sortedAbs[Math.min(finiteCount - 1, Math.floor(finiteCount * 0.95))];
+    if (scaleAmp <= 1e-9) {
+      return { crestTimeMs: undefined, vascularTone: 'N/A', coherenceScore: undefined };
+    }
+    const minSwing = scaleAmp * 0.25;
 
     const crestTimes: number[] = [];
-    const n = filteredSamples.length;
-    const minCrestSamples = Math.max(2, Math.round(0.08 * fs));  // ~80ms
-    const maxCrestSamples = Math.max(4, Math.round(0.32 * fs));  // ~320ms
+    const minCrestSamples = Math.max(2, Math.round(0.08 * safeFs));  // ~80ms
+    const maxCrestSamples = Math.max(4, Math.round(0.32 * safeFs));  // ~320ms
 
-    // Identify local troughs followed by systolic peaks
+    // Identify local troughs followed by systolic peaks with sub-sample parabolic refinement
     for (let i = 1; i < n - minCrestSamples; i++) {
-      if (filteredSamples[i] <= filteredSamples[i - 1] && filteredSamples[i] < filteredSamples[i + 1]) {
-        const troughVal = filteredSamples[i];
+      const yPrev = filteredSamples[i - 1];
+      const yCurr = filteredSamples[i];
+      const yNext = filteredSamples[i + 1];
+      if (!Number.isFinite(yPrev) || !Number.isFinite(yCurr) || !Number.isFinite(yNext)) {
+        continue;
+      }
+
+      if (yCurr <= yPrev && yCurr < yNext) {
+        const troughVal = yCurr;
         let bestPeakIdx = -1;
         let bestPeakVal = troughVal;
         const limit = Math.min(n - 1, i + maxCrestSamples);
         for (let j = i + 1; j <= limit; j++) {
-          if (filteredSamples[j] > bestPeakVal) {
-            bestPeakVal = filteredSamples[j];
+          const yj = filteredSamples[j];
+          if (!Number.isFinite(yj)) {
+            break;
+          }
+          if (yj > bestPeakVal) {
+            bestPeakVal = yj;
             bestPeakIdx = j;
           }
           // Stop if waveform dives back below trough after peaking
-          if (bestPeakIdx > i && filteredSamples[j] < troughVal) {
+          if (bestPeakIdx > i && yj < troughVal) {
             break;
           }
         }
-        const dtSamples = bestPeakIdx - i;
+        const rawDtSamples = bestPeakIdx - i;
         if (
           bestPeakIdx > i &&
-          dtSamples >= minCrestSamples &&
-          dtSamples <= maxCrestSamples &&
+          rawDtSamples >= minCrestSamples &&
+          rawDtSamples <= maxCrestSamples &&
           (bestPeakVal - troughVal) >= minSwing
         ) {
-          crestTimes.push((dtSamples / fs) * 1000.0);
+          // Parabolic sub-sample refinement for strict 2-sided troughs and systolic peaks
+          // (Avoid shifting flat-plateau edges where yCurr === yPrev)
+          let troughOffset = 0.0;
+          if (yCurr < yPrev && yCurr < yNext) {
+            const denomT = yPrev - 2.0 * yCurr + yNext;
+            if (Math.abs(denomT) > 1e-12) {
+              troughOffset = Math.max(-0.5, Math.min(0.5, (yPrev - yNext) / (2.0 * denomT)));
+            }
+          }
+
+          let peakOffset = 0.0;
+          if (bestPeakIdx > 0 && bestPeakIdx < n - 1) {
+            const pPrev = filteredSamples[bestPeakIdx - 1];
+            const pMid = filteredSamples[bestPeakIdx];
+            const pNext = filteredSamples[bestPeakIdx + 1];
+            if (Number.isFinite(pPrev) && Number.isFinite(pMid) && Number.isFinite(pNext) && pMid > pPrev && pMid >= pNext) {
+              const denomP = pPrev - 2.0 * pMid + pNext;
+              if (Math.abs(denomP) > 1e-12) {
+                peakOffset = Math.max(-0.5, Math.min(0.5, (pPrev - pNext) / (2.0 * denomP)));
+              }
+            }
+          }
+
+          const exactDtSamples = (bestPeakIdx + peakOffset) - (i + troughOffset);
+          const crestMs = (exactDtSamples / safeFs) * 1000.0;
+          if (crestMs >= 65.0 && crestMs <= 340.0) {
+            crestTimes.push(crestMs);
+          }
         }
       }
     }
@@ -1019,9 +1509,15 @@ export class PulseMorphologyAnalyzer {
 
     // Autonomic Cardiorespiratory Coherence (0-100%) based on real RMSSD vagal balance & IBI regularity
     let coherenceScore: number | undefined = undefined;
-    if (ibiStats.count >= 4 && ibiStats.meanIbiMs > 0) {
+    if (
+      ibiStats.count >= 4 &&
+      Number.isFinite(ibiStats.meanIbiMs) &&
+      ibiStats.meanIbiMs > 0 &&
+      Number.isFinite(ibiStats.rmssdMs) &&
+      Number.isFinite(ibiStats.coefficientOfVariation)
+    ) {
       // Smooth respiratory sinus arrhythmia shows healthy RMSSD (25-85 ms) without erratic premature spikes (CV < 0.14)
-      const vagalComponent = Math.min(1.0, ibiStats.rmssdMs / 65.0);
+      const vagalComponent = Math.min(1.0, Math.max(0.0, ibiStats.rmssdMs) / 65.0);
       const stabilityPenalty = Math.max(0.0, 1.0 - Math.max(0, ibiStats.coefficientOfVariation - 0.08) * 5.0);
       const rawScore = (0.6 * vagalComponent + 0.4 * stabilityPenalty) * 100.0;
       coherenceScore = Math.max(5, Math.min(99, Math.round(rawScore)));

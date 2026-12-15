@@ -19,6 +19,7 @@ export class FingerEngine {
 
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private offscreenCtx: CanvasRenderingContext2D | null = null;
+  private wasUsingUnsaturated: boolean = false;
 
   // Static pre-allocated result object for zero GC pause
   private readonly cachedResult: FingerSampleResult = {
@@ -42,6 +43,10 @@ export class FingerEngine {
     }
   }
 
+  public reset(): void {
+    this.wasUsingUnsaturated = false;
+  }
+
   /**
    * Pure mathematical validator for capillary transillumination gate.
    * Capillary transillumination under white LED light saturates human tissue in deep red
@@ -58,6 +63,19 @@ export class FingerEngine {
     return isRedSaturated && isGreenAbsorbed && isRatioValid && isLumaSane;
   }
 
+  private setInvalidResult(timestamp: number): FingerSampleResult {
+    this.cachedResult.rgb[0] = 0;
+    this.cachedResult.rgb[1] = 0;
+    this.cachedResult.rgb[2] = 0;
+    this.cachedResult.luma = 0;
+    this.cachedResult.isFingerPlaced = false;
+    this.cachedResult.isPlacementValid = false;
+    this.cachedResult.isOverexposedWhiteout = false;
+    this.cachedResult.signalValue = 0;
+    this.cachedResult.timestamp = timestamp;
+    return this.cachedResult;
+  }
+
   /**
    * Sample the central 65% region of the rear camera feed scaled onto 32x32,
    * filtering out localized flash white-out glare pixels to isolate true pulsatile capillary tissue.
@@ -65,46 +83,52 @@ export class FingerEngine {
   public sampleFingerFrame(videoEl: HTMLVideoElement): FingerSampleResult {
     const timestamp = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    if (!this.offscreenCanvas || !this.offscreenCtx) {
-      this.cachedResult.rgb[0] = 0;
-      this.cachedResult.rgb[1] = 0;
-      this.cachedResult.rgb[2] = 0;
-      this.cachedResult.luma = 0;
-      this.cachedResult.isFingerPlaced = false;
-      this.cachedResult.isPlacementValid = false;
-      this.cachedResult.isOverexposedWhiteout = false;
-      this.cachedResult.signalValue = 0;
-      this.cachedResult.timestamp = timestamp;
-      return this.cachedResult;
+    if (
+      !this.offscreenCanvas ||
+      !this.offscreenCtx ||
+      !videoEl ||
+      (videoEl.readyState !== undefined && videoEl.readyState < 2) ||
+      !videoEl.videoWidth ||
+      !videoEl.videoHeight ||
+      videoEl.videoWidth <= 0 ||
+      videoEl.videoHeight <= 0
+    ) {
+      return this.setInvalidResult(timestamp);
     }
 
-    const vw = videoEl.videoWidth || 320;
-    const vh = videoEl.videoHeight || 240;
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
 
     // Sample wider 65% crop so the peripheral crimson tissue ring is captured even if center LED clips white
-    const cropSize = Math.floor(Math.min(vw, vh) * 0.65);
-    const sx = Math.floor((vw - cropSize) / 2);
-    const sy = Math.floor((vh - cropSize) / 2);
+    const cropSize = Math.max(1, Math.floor(Math.min(vw, vh) * 0.65));
+    const sx = Math.max(0, Math.floor((vw - cropSize) / 2));
+    const sy = Math.max(0, Math.floor((vh - cropSize) / 2));
 
-    this.offscreenCtx.drawImage(
-      videoEl,
-      sx,
-      sy,
-      cropSize,
-      cropSize,
-      0,
-      0,
-      FingerEngine.CANVAS_SIZE,
-      FingerEngine.CANVAS_SIZE
-    );
+    let data: Uint8ClampedArray;
+    try {
+      this.offscreenCtx.drawImage(
+        videoEl,
+        sx,
+        sy,
+        cropSize,
+        cropSize,
+        0,
+        0,
+        FingerEngine.CANVAS_SIZE,
+        FingerEngine.CANVAS_SIZE
+      );
 
-    const imgData = this.offscreenCtx.getImageData(
-      0,
-      0,
-      FingerEngine.CANVAS_SIZE,
-      FingerEngine.CANVAS_SIZE
-    );
-    const data = imgData.data;
+      const imgData = this.offscreenCtx.getImageData(
+        0,
+        0,
+        FingerEngine.CANVAS_SIZE,
+        FingerEngine.CANVAS_SIZE
+      );
+      data = imgData.data;
+    } catch {
+      return this.setInvalidResult(timestamp);
+    }
+
     const totalPixels = FingerEngine.CANVAS_SIZE * FingerEngine.CANVAS_SIZE; // 1024
 
     let sumR = 0;
@@ -124,8 +148,8 @@ export class FingerEngine {
       sumG += g;
       sumB += b;
 
-      // Unsaturated crimson pixel: clear red dominance without full sensor white-out
-      if (r > g + 16 && r > b + 16 && g < 210 && r < 252) {
+      // Unsaturated crimson pixel: clear red dominance without clipped whiteout glare
+      if (r > g + 16 && r > b + 16 && g < 195 && (r < 252 || g < 170)) {
         unsatR += r;
         unsatG += g;
         unsatB += b;
@@ -137,8 +161,10 @@ export class FingerEngine {
     const globalG = sumG / totalPixels;
     const globalB = sumB / totalPixels;
 
-    // Use unsaturated crimson ring pixels if flash glare saturated the center spot
-    const useUnsaturated = unsatCount >= 96;
+    // Hysteresis prevents abrupt ring-mask switching when finger tremor nudges count around threshold
+    const useUnsaturated = this.wasUsingUnsaturated ? unsatCount >= 48 : unsatCount >= 96;
+    this.wasUsingUnsaturated = useUnsaturated;
+
     let meanR = useUnsaturated ? unsatR / unsatCount : globalR;
     let meanG = useUnsaturated ? unsatG / unsatCount : globalG;
     let meanB = useUnsaturated ? unsatB / unsatCount : globalB;
@@ -147,34 +173,38 @@ export class FingerEngine {
     const isOverexposedWhiteout =
       globalR > 215 && globalG > 160 && !useUnsaturated;
 
-    // Adaptive normalization for dim-torch OR high-LED bright-crimson skin readings:
-    // 1. Weak/no torch but strong R/G dominance (> 1.45)
+    // Adaptive uniform normalization for dim-torch or melanin-rich dark skin readings:
+    // Scales R, G, B uniformly so green-to-red pulsatile modulation is never flattened.
     const rgRatio = meanR / (meanG + 1e-6);
-    if (meanR >= 38 && meanR <= FingerEngine.MIN_RED_INTENSITY && rgRatio > 1.45 && meanR > meanB * 1.4 && luma >= 12) {
-      const gain = Math.min(3.5, 165 / meanR);
-      meanR = Math.min(250, meanR * gain);
-      meanG = Math.min(98, meanG * gain);
-      meanB = Math.min(250, meanB * gain);
+    if (
+      meanR >= 28 &&
+      meanR <= FingerEngine.MIN_RED_INTENSITY &&
+      rgRatio >= 1.55 &&
+      meanR > meanB * 1.45 &&
+      luma >= 10
+    ) {
+      const gain = Math.min(4.8, Math.min(180 / meanR, 245 / meanR));
+      meanR *= gain;
+      meanG *= gain;
+      meanB *= gain;
       luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
     }
 
-    // 2. High-LED crimson finger where R is bright (165..252) and G rose to 100..175 due to phone flash,
-    //    while still clearly separated from white paper (R - G >= 38 && R / G >= 1.38)
+    // High-LED crimson finger where R is bright (145..255) and G lifted (95..185) due to phone flash,
+    // while still clearly separated from white paper (R - G >= 38 && R / G >= 1.38)
     const isFlashCrimsonFinger =
-      meanR > 165 &&
-      meanG >= FingerEngine.MAX_GREEN_INTENSITY &&
-      meanG < 175 &&
+      meanR >= 145 &&
+      meanG >= 95 &&
+      meanG < 185 &&
       (meanR - meanG) >= 38 &&
       rgRatio >= 1.38 &&
-      (meanR - meanB) >= 30;
+      (meanR - meanB) >= 28;
 
     const isPlacementValid =
       FingerEngine.validateContact(meanR, meanG, meanB, luma) || isFlashCrimsonFinger;
 
-    // If bright flash lifted green baseline slightly, subtract DC bleed via (R - G) pulsatile modulation
-    const signalValue = isFlashCrimsonFinger
-      ? (meanR - meanG) / (meanR + meanG + 1e-4)
-      : -meanG / (meanR + 1e-4);
+    // Continuous normalized hemoglobin absorption signal (zero DC step discontinuity across brightness regimes)
+    const signalValue = isPlacementValid ? -(meanG / (meanR + 1e-4)) : 0.0;
 
     // Capillary perfusion luminance uses red-channel weighting when valid finger contact is present
     // because hemoglobin absorbs green (making BT.601 luma artificially < 80 on healthy red fingers).
@@ -194,6 +224,7 @@ export class FingerEngine {
   }
 
   public destroy(): void {
+    this.wasUsingUnsaturated = false;
     if (this.offscreenCanvas) {
       this.offscreenCanvas.width = 0;
       this.offscreenCanvas.height = 0;

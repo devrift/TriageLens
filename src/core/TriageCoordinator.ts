@@ -27,11 +27,12 @@ import { FingerEngine } from './FingerEngine';
 import {
   BiquadCascade,
   BiquadFilter,
+  fuseHeartRateEstimates,
   PeakDetector,
   PlaneOrthogonalToSkin,
   PulseMorphologyAnalyzer,
   SignalQualityIndex,
-  UniformResampler,
+  UniformRgbResampler,
 } from './DSPFilters';
 
 export interface TriageCoordinatorCallbacks {
@@ -64,9 +65,7 @@ export class TriageCoordinator {
   private fingerEngine: FingerEngine | null = null;
 
   // DSP pipeline components
-  private resamplerR: UniformResampler;
-  private resamplerG: UniformResampler;
-  private resamplerB: UniformResampler;
+  private rgbResampler: UniformRgbResampler;
   private posEngine: PlaneOrthogonalToSkin;
   private biquadCascade: BiquadCascade;
   private peakDetector: PeakDetector;
@@ -74,7 +73,10 @@ export class TriageCoordinator {
 
   // Animation frame loop & timings
   private animFrameId: number | null = null;
+  private animFrameIsTimeout: boolean = false;
   private isRunning: boolean = false;
+  private isDestroyed: boolean = false;
+  private scanSessionId: number = 0;
   private stateStartTime: number = 0;
   private lastQualityFailureTimestamp: number = 0;
   private lastLiveTelemetryEmitTime: number = 0;
@@ -90,8 +92,19 @@ export class TriageCoordinator {
   private latestFilteredSample: number = 0;
   private hasAttemptedExposureBoost: boolean = false;
   private hasAttemptedWhiteoutReduce: boolean = false;
+  private hasDisabledTorchForWhiteout: boolean = false;
   private whiteoutStartTimestamp: number = 0;
-  private latestFingerSignal: number | null = null;
+  private lastTorchActionTime: number = 0;
+  private lastHardwareAdjustTime: number = 0;
+  private sqiBufferFullSince: number = 0;
+  private uniformSampleCount: number = 0;
+  private lastEvaluatedSampleCount: number = -1;
+  private lastSqiEvalTime: number = 0;
+  private cachedSqiEval: { sqi: number; snrDb: number; peakFreqHz: number } = {
+    sqi: 0.0,
+    snrDb: -99.0,
+    peakFreqHz: 0.0,
+  };
   private autoLowLightBoost: boolean = true;
 
   // Callbacks
@@ -107,9 +120,7 @@ export class TriageCoordinator {
     this.autoLowLightBoost = this.config.autoLowLightBoost ?? true;
 
     this.cameraManager = new CameraStreamManager();
-    this.resamplerR = new UniformResampler(this.config.sampleRateHz);
-    this.resamplerG = new UniformResampler(this.config.sampleRateHz);
-    this.resamplerB = new UniformResampler(this.config.sampleRateHz);
+    this.rgbResampler = new UniformRgbResampler(this.config.sampleRateHz);
     this.posEngine = new PlaneOrthogonalToSkin();
     this.biquadCascade = BiquadFilter.createButterworthBandpass30Hz();
     this.peakDetector = new PeakDetector();
@@ -190,8 +201,13 @@ export class TriageCoordinator {
    * Start a clinical vital signs acquisition session.
    */
   public async startScan(mode: ScanMode, videoEl: HTMLVideoElement): Promise<void> {
-    if (this.isRunning) {
-      this.stopProcessing();
+    if (this.isDestroyed) {
+      return;
+    }
+
+    const sessionId = ++this.scanSessionId;
+    if (this.isRunning || this.state === 'STARTING') {
+      this.stopProcessingInternal(false);
     }
 
     this.mode = mode;
@@ -210,10 +226,16 @@ export class TriageCoordinator {
         if (!this.fingerEngine) {
           this.fingerEngine = new FingerEngine();
         }
+        this.fingerEngine.reset();
         const fingerRes = this.cameraResolution.width <= 320
           ? this.cameraResolution
           : { width: 320, height: 240 };
         await this.cameraManager.startFingerStream(videoEl, fingerRes);
+      }
+
+      // Abort silently if stopProcessing(), destroy(), or a newer startScan() superseded us
+      if (this.isDestroyed || sessionId !== this.scanSessionId) {
+        return;
       }
 
       this.isRunning = true;
@@ -221,20 +243,22 @@ export class TriageCoordinator {
       this.transitionTo('CALIBRATING');
       this.scheduleNextFrame();
     } catch (err: any) {
+      if (this.isDestroyed || sessionId !== this.scanSessionId) {
+        return;
+      }
       this.transitionTo('FAILED');
+      this.stopProcessingInternal(false);
       this.onError?.(err instanceof Error ? err : new Error(String(err)));
-      this.stopProcessing();
     }
   }
 
   private resetDsp(): void {
-    this.resamplerR.reset();
-    this.resamplerG.reset();
-    this.resamplerB.reset();
+    this.rgbResampler.reset();
     this.posEngine.reset();
     this.biquadCascade.reset();
     this.peakDetector.reset();
     this.sqiEngine.reset();
+    this.fingerEngine?.reset?.();
     this.acquiredSamples.length = 0;
     this.acquiredRawSamples.length = 0;
     this.asymmetryScores.length = 0;
@@ -245,26 +269,36 @@ export class TriageCoordinator {
     this.lastLiveTelemetryEmitTime = 0;
     this.hasAttemptedExposureBoost = false;
     this.hasAttemptedWhiteoutReduce = false;
+    this.hasDisabledTorchForWhiteout = false;
     this.whiteoutStartTimestamp = 0;
-    this.latestFingerSignal = null;
+    this.lastTorchActionTime = 0;
+    this.lastHardwareAdjustTime = 0;
+    this.sqiBufferFullSince = 0;
+    this.uniformSampleCount = 0;
+    this.lastEvaluatedSampleCount = -1;
+    this.lastSqiEvalTime = 0;
+    this.cachedSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
   }
 
   private scheduleNextFrame(): void {
-    if (!this.isRunning) return;
+    if (!this.isRunning || this.isDestroyed) return;
 
     if (typeof requestAnimationFrame !== 'undefined') {
+      this.animFrameIsTimeout = false;
       this.animFrameId = requestAnimationFrame(() => this.processLoop());
     } else {
       // Node / test environment fallback
+      this.animFrameIsTimeout = true;
       this.animFrameId = setTimeout(() => this.processLoop(), 1000 / this.config.sampleRateHz) as any;
     }
   }
 
   private async processLoop(): Promise<void> {
-    if (!this.isRunning || !this.attachedVideoEl) {
+    if (!this.isRunning || this.isDestroyed || !this.attachedVideoEl) {
       return;
     }
 
+    const sessionId = this.scanSessionId;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let r = 0;
     let g = 0;
@@ -280,6 +314,9 @@ export class TriageCoordinator {
       if (this.mode === 'face') {
         if (this.faceEngine) {
           const faceResult = await this.faceEngine.processFrame(this.attachedVideoEl);
+          if (!this.isRunning || this.isDestroyed || sessionId !== this.scanSessionId || !this.attachedVideoEl) {
+            return;
+          }
           if (faceResult && faceResult.isTrackingValid) {
             r = faceResult.foreheadRgb[0];
             g = faceResult.foreheadRgb[1];
@@ -303,23 +340,38 @@ export class TriageCoordinator {
           b = fingerResult.rgb[2];
           unboostedLuma = fingerResult.luma;
           isTrackingOrPlacementValid = fingerResult.isFingerPlaced;
-          this.latestFingerSignal = fingerResult.signalValue !== 0 ? fingerResult.signalValue : null;
 
-          // Recover gently if phone flash blows out sensor white; auto-restore torch if lighting turns dim
+          // Recover gently if phone flash blows out sensor white; auto-restore torch only when safe
           if (fingerResult.isOverexposedWhiteout && r > 240 && g > 215) {
             if (!this.hasAttemptedWhiteoutReduce) {
               this.hasAttemptedWhiteoutReduce = true;
+              this.lastHardwareAdjustTime = now;
               this.cameraManager.reduceExposureForWhiteout().catch(() => {});
             }
             if (this.whiteoutStartTimestamp === 0) {
               this.whiteoutStartTimestamp = now;
-            } else if (now - this.whiteoutStartTimestamp > 1400 && this.cameraManager.isTorchOn()) {
+            } else if (
+              now - this.whiteoutStartTimestamp > 1400 &&
+              this.cameraManager.isTorchOn() &&
+              now - this.lastTorchActionTime > 1500
+            ) {
+              this.lastTorchActionTime = now;
+              this.lastHardwareAdjustTime = now;
+              this.hasDisabledTorchForWhiteout = true;
               this.cameraManager.setTorch(false).catch(() => {});
               this.whiteoutStartTimestamp = 0;
             }
           } else {
             this.whiteoutStartTimestamp = 0;
-            if (unboostedLuma < 45 && !this.cameraManager.isTorchOn() && this.cameraManager.isTorchSupported()) {
+            if (
+              !this.hasDisabledTorchForWhiteout &&
+              unboostedLuma < 45 &&
+              !this.cameraManager.isTorchOn() &&
+              this.cameraManager.isTorchSupported() &&
+              now - this.lastTorchActionTime > 1500
+            ) {
+              this.lastTorchActionTime = now;
+              this.lastHardwareAdjustTime = now;
               this.cameraManager.setTorch(true).catch(() => {});
               this.cameraManager.restoreNeutralExposure().catch(() => {});
             }
@@ -345,6 +397,7 @@ export class TriageCoordinator {
         rawLuma < this.config.minLumaThreshold
       ) {
         this.hasAttemptedExposureBoost = true;
+        this.lastHardwareAdjustTime = now;
         this.cameraManager.applyLowLightExposureBoost(0.7).catch(() => {});
       }
 
@@ -352,12 +405,40 @@ export class TriageCoordinator {
       const motionArtifactDetected = this.mode === 'face' && !isTrackingOrPlacementValid;
       const fingerContactLost = this.mode === 'finger' && !isTrackingOrPlacementValid;
 
-      // Evaluate SQI if buffer is populated.
-      // Live mobile rPPG with natural breathing HRV typically yields 0.25-0.65 SQI;
-      // only abort on severe non-periodic static noise (< 0.15) so scans don't drop at ~6-7s.
-      const sqiResult = this.sqiEngine.evaluate(this.config.sampleRateHz);
+      // Resample and process valid frames BEFORE updating SQI cache so diagnostics reflect newest samples
+      if (isTrackingOrPlacementValid) {
+        if (this.mode === 'face' && frameHasLandmarks) {
+          this.asymmetryScores.push(strokeAsymmetry);
+        }
+
+        // Phase-synchronized resampling of R/G/B frame stream onto uniform 30 Hz grid
+        this.rgbResampler.push(now, r, g, b, (uTs, uR, uG, uB) => {
+          this.processUniformSample(uTs, uR, uG, uB);
+        });
+      }
+
+      // Evaluate SQI when buffer is populated (cache across redundant 60 FPS frames)
+      const isBufferFull = this.sqiEngine.isBufferFull();
+      if (isBufferFull && this.sqiBufferFullSince === 0) {
+        this.sqiBufferFullSince = now;
+      }
+      if (
+        this.uniformSampleCount !== this.lastEvaluatedSampleCount ||
+        (isBufferFull && now - this.lastSqiEvalTime >= 150)
+      ) {
+        this.cachedSqiEval = this.sqiEngine.evaluate(this.config.sampleRateHz);
+        this.lastEvaluatedSampleCount = this.uniformSampleCount;
+        this.lastSqiEvalTime = now;
+      }
+      const sqiResult = this.cachedSqiEval;
+
+      // Guard ~6-7s FFT transition and hardware EV/torch settling against false POOR_SNR aborts
       const liveAbortSqiFloor = Math.min(this.config.sqiThreshold, 0.15);
-      const spectralNoiseHigh = this.sqiEngine.isBufferFull() && sqiResult.sqi < liveAbortSqiFloor;
+      const sqiSettled =
+        this.sqiBufferFullSince > 0 &&
+        now - this.sqiBufferFullSince >= 1500 &&
+        now - this.lastHardwareAdjustTime >= 2000;
+      const spectralNoiseHigh = isBufferFull && sqiSettled && sqiResult.sqi < liveAbortSqiFloor;
 
       let failureReason: import('../types/triage').FailureReason | undefined = undefined;
       if (fingerContactLost) {
@@ -395,8 +476,8 @@ export class TriageCoordinator {
           if (this.state === 'ACQUIRING') {
             // Persistent quality degradation during acquisition triggers failure
             this.transitionTo('FAILED');
-            this.onError?.(new Error(`${failureReason ?? 'POOR_SNR'}: Signal quality deteriorated continuously for over 1.5s`));
             this.stopProcessing();
+            this.onError?.(new Error(`${failureReason ?? 'POOR_SNR'}: Signal quality deteriorated continuously for over 1.5s`));
             return;
           }
         }
@@ -425,22 +506,6 @@ export class TriageCoordinator {
         }
       }
 
-      // Resample and process signals strictly when tracking/luminance is valid
-      if (isTrackingOrPlacementValid) {
-        if (this.mode === 'face' && frameHasLandmarks) {
-          this.asymmetryScores.push(strokeAsymmetry);
-        }
-
-        // Resample non-uniform frame stream onto uniform 30 Hz grid
-        this.resamplerR.push(now, r, (uTs, uR) => {
-          this.resamplerG.push(uTs, g, (_tsG, uG) => {
-            this.resamplerB.push(uTs, b, (_tsB, uB) => {
-              this.processUniformSample(uTs, uR, uG, uB);
-            });
-          });
-        });
-      }
-
       // Emit real intermediate live telemetry ONLY during ACQUIRING when signal is acceptable
       if (
         this.state === 'ACQUIRING' &&
@@ -453,8 +518,8 @@ export class TriageCoordinator {
       }
     } catch (err: any) {
       this.transitionTo('FAILED');
-      this.onError?.(err instanceof Error ? err : new Error(String(err)));
       this.stopProcessing();
+      this.onError?.(err instanceof Error ? err : new Error(String(err)));
       return;
     }
 
@@ -487,22 +552,23 @@ export class TriageCoordinator {
   ): void {
     const peakBpm = this.peakDetector.getCurrentBpm();
     const fftBpm = sqiEval.peakFreqHz * 60.0;
+    const ibiStats = this.peakDetector.getIbiStats();
     let liveBpm: number | null = null;
 
-    if (fftBpm >= 38.0 && fftBpm <= 200.0 && this.sqiEngine.isBufferFull()) {
-      if (peakBpm >= 35.0 && peakBpm <= 220.0 && Math.abs(peakBpm - fftBpm) <= 4.0) {
-        liveBpm = Math.round((0.5 * peakBpm + 0.5 * fftBpm) * 10) / 10;
-      } else {
-        liveBpm = Math.round(fftBpm * 10) / 10;
+    if (this.sqiEngine.isBufferFull()) {
+      const fused = fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, ibiStats);
+      if (fused > 0) {
+        liveBpm = Math.round(fused * 10) / 10;
       }
     } else if (peakBpm >= 35.0 && peakBpm <= 220.0) {
       liveBpm = Math.round(peakBpm * 10) / 10;
     }
 
-    const liveRr =
+    const estRr =
       this.acquiredRawSamples.length >= 90
-        ? Math.round(this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz) * 10) / 10
-        : null;
+        ? this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz)
+        : 0;
+    const liveRr = estRr > 0 ? Math.round(estRr * 10) / 10 : null;
 
     let liveAsym: number | null = null;
     if (this.mode === 'face' && this.hasDetectedFaceLandmarks && this.asymmetryScores.length > 0) {
@@ -535,10 +601,11 @@ export class TriageCoordinator {
     if (this.mode === 'face') {
       pulse = this.posEngine.process(r, g, b);
     } else {
-      // In finger contact mode, use unsaturated capillary modulation or normalized inverted green intensity
-      pulse = this.latestFingerSignal !== null ? this.latestFingerSignal : -(g / (r + 1e-4));
+      // Compute finger PPG directly from uniformly resampled (uR, uG, uB) for smooth 30 Hz interpolation
+      pulse = -(g / (r + 1e-4));
     }
 
+    this.uniformSampleCount++;
     this.latestRawSample = pulse;
     const filtered = this.biquadCascade.process(pulse);
     this.latestFilteredSample = filtered;
@@ -591,50 +658,44 @@ export class TriageCoordinator {
     }
 
     // Intelligent Dual-Domain Clinical Fusion (ANSI/AAMI EC13 & ISO 80601-2-61)
-    let finalBpm = peakBpm;
-    if (fftBpm >= 38.0 && fftBpm <= 200.0) {
-      if (peakBpm < 35.0 || peakBpm > 220.0) {
-        finalBpm = fftBpm;
-      } else {
-        const delta = Math.abs(peakBpm - fftBpm);
-        if (delta <= 4.0) {
-          // High concordant agreement: equal weighting of temporal inter-beat intervals and spectral centroid
-          finalBpm = 0.50 * peakBpm + 0.50 * fftBpm;
-        } else {
-          // Divergence: in dark skin phototypes (V/VI) or prominent dicrotic notches,
-          // frequency domain power integral avoids local false peak triggers
-          if (sqiEval.sqi >= 0.30) {
-            finalBpm = fftBpm;
-          } else {
-            finalBpm = 0.50 * peakBpm + 0.50 * fftBpm;
-          }
-        }
-      }
-    } else if (peakBpm < 30.0 || peakBpm > 240.0) {
+    let finalBpm = this.sqiEngine.isBufferFull()
+      ? fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, ibiStats)
+      : (peakBpm >= 30.0 && peakBpm <= 240.0 ? peakBpm : 0.0);
+
+    // Never emit synthetic/noisy cardiac or respiratory vitals when acquisition is invalid or too short
+    const isSignalInvalid =
+      this.acquiredSamples.length < 90 ||
+      (this.sqiEngine.isBufferFull() && finalSqi < 0.12);
+    if (isSignalInvalid) {
       finalBpm = 0.0;
     }
 
     // Estimate respiration rate from low-frequency modulation of the acquired raw PPG waveform
-    const respirationRateRpm = this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz);
+    const respirationRateRpm = finalBpm > 0
+      ? this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz)
+      : 0.0;
 
-    // Compute stroke asymmetry
+    // Compute stroke asymmetry (strictly zero when no facial landmarks were detected)
     let finalAsymmetry = 0.0;
-    if (this.asymmetryScores.length > 0) {
-      // Median asymmetry across acquisition
+    if (this.mode === 'face' && this.hasDetectedFaceLandmarks && this.asymmetryScores.length > 0) {
       const sorted = [...this.asymmetryScores].sort((a, b) => a - b);
       const mid = Math.floor(sorted.length / 2);
       finalAsymmetry = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
     }
 
-    const { pulseRhythm, stressLevel, hrvRmssdMs } = this.computeRhythmAndStress();
-    const morphology = PulseMorphologyAnalyzer.analyze(
-      this.acquiredSamples,
-      ibiStats,
-      this.config.sampleRateHz
-    );
+    const { pulseRhythm, stressLevel, hrvRmssdMs } = finalBpm > 0
+      ? this.computeRhythmAndStress()
+      : { pulseRhythm: null, stressLevel: null, hrvRmssdMs: null };
+    const morphology = finalBpm > 0
+      ? PulseMorphologyAnalyzer.analyze(
+          this.acquiredSamples,
+          ibiStats,
+          this.config.sampleRateHz
+        )
+      : { crestTimeMs: undefined, vascularTone: 'N/A' as const, coherenceScore: undefined };
 
     const telemetry: VitalsTelemetry = {
-      timestamp: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      timestamp: Date.now(),
       heartRateBpm: Math.round(finalBpm * 10) / 10,
       respirationRateRpm: Math.round(respirationRateRpm * 10) / 10,
       strokeAsymmetryDelta: Math.round(finalAsymmetry * 1000) / 1000,
@@ -652,21 +713,40 @@ export class TriageCoordinator {
     };
 
     this.transitionTo('COMPLETE');
-    this.onScanComplete?.(telemetry);
     this.stopProcessing();
+    this.onScanComplete?.(telemetry);
   }
 
   /**
    * Respiration rate estimation via low-frequency envelope power spectral analysis.
    * Searches the canonical respiratory band [0.12 Hz, 0.55 Hz] (7.2 to 33 RPM)
-   * with sub-bin parabolic interpolation for continuous clinical resolution.
+   * with linear detrending and sub-bin parabolic interpolation.
+   * Returns 0 when samples are insufficient or flat/invalid (never emits mock defaults).
    */
   public estimateRespirationRate(samples: number[], fs: number): number {
+    if (!samples || !Number.isFinite(fs) || fs <= 0) {
+      return 0.0;
+    }
     const N = samples.length;
     if (N < 90) {
-      // Less than 3 seconds of data, return standard resting adult baseline
-      return 16.0;
+      return 0.0;
     }
+
+    // Compute linear least-squares trend to suppress slow ambient/pressure drift aliasing into 0.12 Hz
+    let sumX = 0.0;
+    let sumY = 0.0;
+    let sumXX = 0.0;
+    let sumXY = 0.0;
+    for (let i = 0; i < N; i++) {
+      const y = Number.isFinite(samples[i]) ? samples[i] : 0.0;
+      sumX += i;
+      sumY += y;
+      sumXX += i * i;
+      sumXY += i * y;
+    }
+    const denomTrend = N * sumXX - sumX * sumX;
+    const slope = Math.abs(denomTrend) > 1e-12 ? (N * sumXY - sumX * sumY) / denomTrend : 0.0;
+    const intercept = (sumY - slope * sumX) / N;
 
     // Evaluate discrete Fourier power across [0.12 Hz, 0.55 Hz] with fine 0.005 Hz resolution
     const fMin = 0.12;
@@ -675,11 +755,6 @@ export class TriageCoordinator {
     const numSteps = Math.floor((fMax - fMin) / fStep) + 1;
     const powerSpectrum = new Float64Array(numSteps);
     const freqs = new Float64Array(numSteps);
-
-    // Mean-center signal to remove DC
-    let mean = 0.0;
-    for (let i = 0; i < N; i++) mean += samples[i];
-    mean /= N;
 
     let maxPower = -1.0;
     let peakIdx = -1;
@@ -692,9 +767,10 @@ export class TriageCoordinator {
       const omega = (2.0 * Math.PI * f) / fs;
 
       for (let n = 0; n < N; n++) {
-        // Hanning window
+        const y = Number.isFinite(samples[n]) ? samples[n] : 0.0;
+        // Hanning window over linearly detrended signal
         const w = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * n) / (N - 1)));
-        const val = (samples[n] - mean) * w;
+        const val = (y - (intercept + slope * n)) * w;
         real += val * Math.cos(omega * n);
         imag -= val * Math.sin(omega * n);
       }
@@ -709,7 +785,7 @@ export class TriageCoordinator {
     }
 
     if (peakIdx < 0 || maxPower <= 1e-12) {
-      return 16.0;
+      return 0.0;
     }
 
     // Parabolic sub-bin interpolation for continuous frequency resolution
@@ -726,17 +802,16 @@ export class TriageCoordinator {
     }
 
     const rpm = refinedFreqHz * 60.0;
-    return Number.isFinite(rpm) ? Math.min(45.0, Math.max(6.0, rpm)) : 16.0;
+    return Number.isFinite(rpm) ? Math.min(45.0, Math.max(6.0, rpm)) : 0.0;
   }
 
-  /**
-   * Stop video stream, cancel animation loop, and cease processing.
-   */
-  public stopProcessing(): void {
+  private stopProcessingInternal(transitionToIdle: boolean): void {
     this.isRunning = false;
 
     if (this.animFrameId !== null) {
-      if (typeof cancelAnimationFrame !== 'undefined') {
+      if (this.animFrameIsTimeout) {
+        clearTimeout(this.animFrameId);
+      } else if (typeof cancelAnimationFrame !== 'undefined') {
         cancelAnimationFrame(this.animFrameId);
       } else {
         clearTimeout(this.animFrameId);
@@ -744,18 +819,28 @@ export class TriageCoordinator {
       this.animFrameId = null;
     }
 
-    this.cameraManager.stopStream();
+    this.cameraManager.stopStream(this.attachedVideoEl ?? undefined);
     this.attachedVideoEl = null;
+    this.fingerEngine?.reset?.();
 
-    if (this.state !== 'COMPLETE' && this.state !== 'FAILED') {
+    if (transitionToIdle && this.state !== 'COMPLETE' && this.state !== 'FAILED') {
       this.transitionTo('IDLE');
     }
+  }
+
+  /**
+   * Stop video stream, cancel animation loop, and cease processing.
+   */
+  public stopProcessing(): void {
+    this.scanSessionId++;
+    this.stopProcessingInternal(true);
   }
 
   /**
    * Complete teardown and memory release.
    */
   public destroy(): void {
+    this.isDestroyed = true;
     this.stopProcessing();
     this.cameraManager.stopStream();
 

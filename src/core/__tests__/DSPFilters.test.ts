@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   BiquadFilter,
+  fuseHeartRateEstimates,
   PlaneOrthogonalToSkin,
   PeakDetector,
+  PulseMorphologyAnalyzer,
+  RespirationEstimator,
   SignalQualityIndex,
   UniformResampler,
+  UniformRgbResampler,
 } from '../DSPFilters';
 
 describe('DSPFilters Test Suite', () => {
@@ -280,6 +284,157 @@ describe('DSPFilters Test Suite', () => {
       resampler.push(3070, 1.3, () => count++);
 
       expect(count).toBeLessThan(10); // Does not generate 60 runaway intermediate frames
+    });
+
+    it('recovers from pre-initialization >500ms gap and non-finite sample values', () => {
+      const resampler = new UniformResampler(30.0);
+      const outputs: number[] = [];
+
+      resampler.push(0, 1.0, (_ts, val) => outputs.push(val));
+      // Gap > 500ms before initialization completes
+      resampler.push(2000, 2.0, (_ts, val) => outputs.push(val));
+      resampler.push(2034, NaN, (_ts, val) => outputs.push(val));
+      resampler.push(2070, 3.0, (_ts, val) => outputs.push(val));
+
+      expect(outputs.length).toBeGreaterThanOrEqual(2);
+      expect(outputs.length).toBeLessThan(10);
+      for (const v of outputs) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+    });
+
+    it('resamples 15fps, 24fps, and 60fps jittered streams onto a uniform 30Hz grid with RGB phase lock', () => {
+      for (const inputFps of [15, 24, 60]) {
+        const rgbResampler = new UniformRgbResampler(30.0);
+        const dtNominal = 1000.0 / inputFps;
+        const outTs: number[] = [];
+        const outR: number[] = [];
+        const outG: number[] = [];
+        const outB: number[] = [];
+
+        let t = 0.0;
+        const totalFrames = Math.round(5.0 * inputFps);
+        for (let i = 0; i < totalFrames; i++) {
+          const jitter = ((i % 5) - 2) * 2.5;
+          t += i === 0 ? 0 : Math.max(5.0, dtNominal + jitter);
+          const sig = Math.sin((2.0 * Math.PI * 1.25 * t) / 1000.0);
+          rgbResampler.push(t, 180 + sig, 120 + 2 * sig, 90 + 0.5 * sig, (uTs, uR, uG, uB) => {
+            outTs.push(uTs);
+            outR.push(uR);
+            outG.push(uG);
+            outB.push(uB);
+          });
+        }
+
+        expect(outTs.length).toBeGreaterThan(120);
+        for (let i = 1; i < outTs.length; i++) {
+          expect(Math.abs(outTs[i] - outTs[i - 1] - 1000.0 / 30.0)).toBeLessThan(1e-4);
+        }
+        // Verify R and G remain phase-aligned (R - 180) * 2 ~ (G - 120)
+        for (let i = 0; i < outR.length; i++) {
+          expect(Math.abs((outR[i] - 180) * 2 - (outG[i] - 120))).toBeLessThan(1e-6);
+          expect(Number.isFinite(outB[i])).toBe(true);
+        }
+      }
+    });
+  });
+
+  describe('Scale-Invariant PeakDetector, HRV, Morphology, Respiration & Fusion', () => {
+    it('detects ultra-low-amplitude Fitzpatrick VI pulses (prominence < 0.001) and rejects backwards timestamps', () => {
+      const detector = new PeakDetector();
+      const fs = 30.0;
+      const targetBpm = 80.0;
+
+      for (let i = 0; i < 450; i++) {
+        const ts = (i / fs) * 1000.0;
+        const val = 0.0002 * Math.sin(2.0 * Math.PI * (targetBpm / 60.0) * (i / fs));
+        detector.process(ts, val);
+      }
+
+      // Backwards timestamp should be safely ignored
+      expect(detector.process(500.0, 0.0002)).toBeNull();
+      expect(Math.abs(detector.getCurrentBpm() - targetBpm)).toBeLessThan(1.5);
+
+      const stats = detector.getIbiStats();
+      expect(stats.count).toBeGreaterThanOrEqual(10);
+      expect(Math.abs(stats.meanIbiMs - 750.0)).toBeLessThan(15.0);
+      expect(stats.sdnnMs).toBeGreaterThanOrEqual(0);
+      expect(stats.rmssdMs).toBeGreaterThanOrEqual(0);
+      expect(stats.coefficientOfVariation).toBeLessThan(0.05);
+    });
+
+    it('estimates respiration rate across bradypnea and tachypnea and returns 0.0 on short/flat input', () => {
+      expect(RespirationEstimator.estimate([1, 2, 3], 30)).toBe(0.0);
+      expect(RespirationEstimator.estimate(new Array(300).fill(5.0), 30)).toBe(0.0);
+      expect(RespirationEstimator.estimate(new Array(300).fill(NaN), 30)).toBe(0.0);
+
+      const fs = 30.0;
+      const samples8: number[] = [];
+      const samples34: number[] = [];
+      for (let i = 0; i < 450; i++) {
+        const t = i / fs;
+        samples8.push(Math.sin(2 * Math.PI * (8.0 / 60.0) * t) + 0.4 * Math.sin(2 * Math.PI * 1.2 * t));
+        samples34.push(Math.sin(2 * Math.PI * (34.0 / 60.0) * t) + 0.5 * Math.sin(2 * Math.PI * 1.3 * t));
+      }
+      expect(Math.abs(RespirationEstimator.estimate(samples8, fs) - 8.0)).toBeLessThan(1.0);
+      expect(Math.abs(RespirationEstimator.estimate(samples34, fs) - 34.0)).toBeLessThan(1.0);
+    });
+
+    it('classifies vascularTone cleanly and stays immune to single-sample Infinity/motion spikes', () => {
+      const fs = 30.0;
+      const samples: number[] = [];
+      for (let i = 0; i < 300; i++) {
+        const t = i / fs;
+        const p = (t * 1.2) % 1.0;
+        // Continuous periodic rapid ~121ms systolic crest (trough at p=0.0, peak at p~0.145) -> Supple
+        samples.push(
+          Math.exp(-Math.pow(p - 0.14, 2) / (2 * Math.pow(0.05, 2))) -
+            0.20 * Math.cos(2.0 * Math.PI * p)
+        );
+      }
+      // Inject single non-finite spike
+      samples[100] = Infinity;
+
+      const morph = PulseMorphologyAnalyzer.analyze(
+        samples,
+        { count: 10, meanIbiMs: 833, sdnnMs: 42, rmssdMs: 48, coefficientOfVariation: 0.05 },
+        fs
+      );
+      expect(morph.crestTimeMs).toBeDefined();
+      expect(morph.vascularTone).toBe('Supple');
+      expect(morph.coherenceScore).toBeGreaterThanOrEqual(70);
+
+      // Slow arterial upstroke (~235ms crest) -> Stiff
+      const stiffSamples: number[] = [];
+      for (let i = 0; i < 300; i++) {
+        const t = i / fs;
+        const p = (t * 1.2) % 1.0;
+        stiffSamples.push(
+          Math.exp(-Math.pow(p - 0.28, 2) / (2 * Math.pow(0.07, 2))) -
+            0.20 * Math.cos(2.0 * Math.PI * p)
+        );
+      }
+      const stiffMorph = PulseMorphologyAnalyzer.analyze(
+        stiffSamples,
+        { count: 10, meanIbiMs: 833, sdnnMs: 12, rmssdMs: 14, coefficientOfVariation: 0.02 },
+        fs
+      );
+      expect(stiffMorph.crestTimeMs).toBeGreaterThan(215);
+      expect(stiffMorph.vascularTone).toBe('Stiff');
+    });
+
+    it('fuses regular temporal and spectral HR estimates while rejecting noisy divergence', () => {
+      const regularIbi = { count: 12, coefficientOfVariation: 0.04 };
+      const noisyIbi = { count: 12, coefficientOfVariation: 0.25 };
+
+      const blended = fuseHeartRateEstimates(72.0, 73.0, 0.85, regularIbi);
+      expect(blended).toBeCloseTo(72.65, 2);
+
+      // Divergent noisy peak (e.g. half-rate lock) should trust high-SQI FFT
+      expect(fuseHeartRateEstimates(62.0, 124.0, 0.72, noisyIbi)).toBe(124.0);
+
+      // Early scan before FFT buffer fills falls back to valid PeakDetector BPM
+      expect(fuseHeartRateEstimates(78.5, 0.0, 0.0, regularIbi)).toBe(78.5);
     });
   });
 

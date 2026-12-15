@@ -29,6 +29,7 @@ export interface UpdateCheckResult {
   releaseNotes: string[];
   isNativeAndroid: boolean;
   canInstallUnknownApps: boolean;
+  checkFailed?: boolean;
 }
 
 declare global {
@@ -47,8 +48,9 @@ export class UpdateService {
   private static readonly REMOTE_MANIFEST_URL = 'https://tagemeds.vercel.app/version.json';
   private static readonly LOCAL_MANIFEST_URL = '/version.json';
   private static readonly DEFAULT_APK_URL = 'https://tagemeds.vercel.app/triage-lens.apk';
-  private static currentVersion = '1.2.0';
-  private static currentVersionCode = 6;
+  private static readonly MANIFEST_FETCH_TIMEOUT_MS = 8000;
+  private static currentVersion = '1.2.1';
+  private static currentVersionCode = 7;
 
   public static isNativeAndroid(): boolean {
     if (typeof window !== 'undefined' && !!window.AndroidAppUpdater) {
@@ -82,9 +84,14 @@ export class UpdateService {
       try {
         const infoStr = window.AndroidAppUpdater.getAppVersionInfo();
         const parsed = JSON.parse(infoStr);
+        const parsedCode = Number(parsed?.versionCode);
         return {
-          versionName: parsed.versionName || this.currentVersion,
-          versionCode: parsed.versionCode || this.currentVersionCode,
+          versionName: typeof parsed?.versionName === 'string' && parsed.versionName.trim()
+            ? parsed.versionName.trim()
+            : this.currentVersion,
+          versionCode: Number.isFinite(parsedCode) && parsedCode > 0
+            ? parsedCode
+            : this.currentVersionCode,
         };
       } catch {
         // Fallback
@@ -113,23 +120,55 @@ export class UpdateService {
     }
   }
 
+  private static validateManifest(raw: unknown): AppVersionManifest {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('Invalid manifest payload');
+    }
+    const candidate = raw as Record<string, unknown>;
+    if (typeof candidate.version !== 'string' || !candidate.version.trim()) {
+      throw new Error('Manifest missing version');
+    }
+    const versionCode = Number(candidate.versionCode);
+    if (!Number.isFinite(versionCode) || versionCode <= 0) {
+      throw new Error('Manifest missing valid versionCode');
+    }
+    return {
+      version: candidate.version.trim(),
+      versionCode,
+      releaseDate: typeof candidate.releaseDate === 'string' ? candidate.releaseDate : '',
+      apkUrl: typeof candidate.apkUrl === 'string' ? candidate.apkUrl : this.DEFAULT_APK_URL,
+      minRequiredVersion: typeof candidate.minRequiredVersion === 'string' ? candidate.minRequiredVersion : undefined,
+      title: typeof candidate.title === 'string' ? candidate.title : undefined,
+      releaseNotes: Array.isArray(candidate.releaseNotes)
+        ? candidate.releaseNotes.filter((n): n is string => typeof n === 'string')
+        : undefined,
+    };
+  }
+
   private static async fetchManifestWithNativeFallback(url: string): Promise<AppVersionManifest> {
-    try {
-      const response = await fetch(url, {
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-      });
-      if (response.ok) {
-        return (await response.json()) as AppVersionManifest;
+    if (typeof fetch === 'function') {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), this.MANIFEST_FETCH_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (response.ok) {
+          return this.validateManifest(await response.json());
+        }
+      } catch {
+        // Fall through to native Java bridge fetch (ignores WebView CORS if blocked)
+      } finally {
+        clearTimeout(timeoutId);
       }
-    } catch {
-      // Fall through to native Java bridge fetch (ignores WebView CORS if blocked)
     }
 
     if (typeof window !== 'undefined' && window.AndroidAppUpdater?.fetchRemoteVersionManifest) {
       const rawJson = window.AndroidAppUpdater.fetchRemoteVersionManifest(url);
       if (rawJson && rawJson.trim().startsWith('{')) {
-        return JSON.parse(rawJson) as AppVersionManifest;
+        return this.validateManifest(JSON.parse(rawJson));
       }
     }
 
@@ -175,6 +214,7 @@ export class UpdateService {
         releaseNotes: [],
         isNativeAndroid: isNative,
         canInstallUnknownApps: canInstall,
+        checkFailed: true,
       };
     }
   }
@@ -190,7 +230,7 @@ export class UpdateService {
 
     if (this.isNativeAndroid() && window.AndroidAppUpdater) {
       window.AndroidAppUpdater.downloadAndInstallApk(resolvedUrl);
-    } else {
+    } else if (typeof document !== 'undefined' && document.body) {
       const link = document.createElement('a');
       link.href = resolvedUrl;
       link.download = 'triage-lens.apk';
@@ -202,16 +242,32 @@ export class UpdateService {
   }
 
   private static compareSemver(vA: string, vB: string): number {
-    const cleanA = vA.replace(/[^0-9.]/g, '').split('.').map(n => parseInt(n, 10) || 0);
-    const cleanB = vB.replace(/[^0-9.]/g, '').split('.').map(n => parseInt(n, 10) || 0);
+    const parseVersion = (v: string): { nums: number[]; hasPrerelease: boolean } => {
+      const noPrefix = v.trim().replace(/^v/i, '');
+      const [corePart, prePart] = noPrefix.split('-', 2);
+      const cleanCore = corePart.split('+', 1)[0];
+      const nums = cleanCore
+        .replace(/[^0-9.]/g, '')
+        .split('.')
+        .filter(Boolean)
+        .map((n) => parseInt(n, 10) || 0);
+      return { nums, hasPrerelease: Boolean(prePart && prePart.length > 0) };
+    };
 
-    const length = Math.max(cleanA.length, cleanB.length);
+    const a = parseVersion(vA);
+    const b = parseVersion(vB);
+    const length = Math.max(a.nums.length, b.nums.length);
+
     for (let i = 0; i < length; i++) {
-      const a = cleanA[i] || 0;
-      const b = cleanB[i] || 0;
-      if (a > b) return 1;
-      if (a < b) return -1;
+      const numA = a.nums[i] || 0;
+      const numB = b.nums[i] || 0;
+      if (numA > numB) return 1;
+      if (numA < numB) return -1;
     }
+
+    // Equal numeric core: release > pre-release (e.g. 1.2.0 > 1.2.0-beta.1)
+    if (!a.hasPrerelease && b.hasPrerelease) return 1;
+    if (a.hasPrerelease && !b.hasPrerelease) return -1;
     return 0;
   }
 }

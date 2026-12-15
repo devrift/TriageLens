@@ -8,12 +8,13 @@
 
 import {
   BiquadFilter,
+  fuseHeartRateEstimates,
   PeakDetector,
   PlaneOrthogonalToSkin,
+  RespirationEstimator,
   SignalQualityIndex,
-  UniformResampler,
+  UniformRgbResampler,
 } from '../core/DSPFilters';
-import { TriageCoordinator } from '../core/TriageCoordinator';
 import {
   VideoFrameStreamDataset,
   FrameStreamTelemetryTarget,
@@ -37,7 +38,6 @@ export function run10000VideoFrameEvaluation(seed: number = 33445566): VideoEval
   console.log(`Streaming 10,000 raw 2D camera frames (320x240 @ 30 FPS) through vision pipeline...`);
 
   const dataset = new VideoFrameStreamDataset(seed);
-  const coordinator = new TriageCoordinator();
 
   const fitzTypes: Array<'I' | 'II' | 'III' | 'IV' | 'V' | 'VI'> = ['I', 'II', 'III', 'IV', 'V', 'VI'];
   const sessionTargets: FrameStreamTelemetryTarget[] = [];
@@ -59,9 +59,7 @@ export function run10000VideoFrameEvaluation(seed: number = 33445566): VideoEval
     });
   }
 
-  const resamplerR = new UniformResampler(30.0);
-  const resamplerG = new UniformResampler(30.0);
-  const resamplerB = new UniformResampler(30.0);
+  const rgbResampler = new UniformRgbResampler(30.0);
   const pos = new PlaneOrthogonalToSkin();
   const filter = BiquadFilter.createButterworthBandpass30Hz();
   const peakDetector = new PeakDetector();
@@ -79,9 +77,7 @@ export function run10000VideoFrameEvaluation(seed: number = 33445566): VideoEval
   for (let sIdx = 0; sIdx < sessionTargets.length; sIdx++) {
     const target = sessionTargets[sIdx];
 
-    resamplerR.reset();
-    resamplerG.reset();
-    resamplerB.reset();
+    rgbResampler.reset();
     pos.reset();
     filter.reset();
     peakDetector.reset();
@@ -144,48 +140,30 @@ export function run10000VideoFrameEvaluation(seed: number = 33445566): VideoEval
         bMean = sumB / count;
       }
 
-      // Feed into DSP resampler
-      resamplerR.push(frame.timestampMs, rMean, (uTs, uR) => {
-        resamplerG.push(uTs, gMean, (_tsG, uG) => {
-          resamplerB.push(uTs, bMean, (_tsB, uB) => {
-            let pulse = 0.0;
-            if (target.mode === 'face') {
-              pulse = pos.process(uR, uG, uB);
-            } else {
-              pulse = -(uG / (uR + 1e-4));
-            }
+      // Feed into phase-synchronized RGB resampler
+      rgbResampler.push(frame.timestampMs, rMean, gMean, bMean, (uTs, uR, uG, uB) => {
+        let pulse = 0.0;
+        if (target.mode === 'face') {
+          pulse = pos.process(uR, uG, uB);
+        } else {
+          pulse = -(uG / (uR + 1e-4));
+        }
 
-            rawPpgBuffer.push(pulse);
-            const filtered = filter.process(pulse);
-            sqi.push(filtered);
-            peakDetector.process(uTs, filtered);
-          });
-        });
+        rawPpgBuffer.push(pulse);
+        const filtered = filter.process(pulse);
+        sqi.push(filtered);
+        peakDetector.process(uTs, filtered);
       });
     });
 
     // Evaluate telemetry for session
     const peakBpm = peakDetector.getCurrentBpm();
+    const ibiStats = peakDetector.getIbiStats();
     const sqiEval = sqi.evaluate(30.0);
     const fftBpm = sqiEval.peakFreqHz * 60.0;
+    const estimatedBpm = fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, ibiStats);
 
-    let estimatedBpm = peakBpm;
-    if (fftBpm >= 38.0 && fftBpm <= 200.0) {
-      if (peakBpm < 35.0 || peakBpm > 220.0) {
-        estimatedBpm = fftBpm;
-      } else {
-        const delta = Math.abs(peakBpm - fftBpm);
-        if (delta <= 4.0) {
-          estimatedBpm = 0.50 * peakBpm + 0.50 * fftBpm;
-        } else if (sqiEval.sqi >= 0.30) {
-          estimatedBpm = fftBpm;
-        } else {
-          estimatedBpm = 0.50 * peakBpm + 0.50 * fftBpm;
-        }
-      }
-    }
-
-    const estimatedRpm = coordinator.estimateRespirationRate(rawPpgBuffer, 30.0);
+    const estimatedRpm = RespirationEstimator.estimate(rawPpgBuffer, 30.0);
 
     gtHrList.push(target.groundTruthHr);
     estHrList.push(estimatedBpm);

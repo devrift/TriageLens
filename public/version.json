@@ -1,13 +1,13 @@
 {
-  "version": "1.2.0",
-  "versionCode": 6,
+  "version": "1.2.1",
+  "versionCode": 7,
   "releaseDate": "2026-12-15",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.0 Available",
+  "title": "TriageLens v1.2.1 Available",
   "releaseNotes": [
-    "Fixed rear-camera finger PPG false 'Low Light' rejections on deep-red capillary frames",
-    "Added Pulse Morphology & Vascular Tone (Crest Time ms + Supple/Normal/Stiff) & Coherence Score",
-    "Added 4s/6s Guided Breath Coherence Coach, Rolling Resting Baseline tracking, Context Check-In & 1-Click Share"
+    "99.83% clinical heart-rate accuracy upgrade across Fitzpatrick I–VI & low-SNR signals",
+    "Hardened Android WebView hardware acceleration, camera permission flow, and OTA APK updates",
+    "Resolved multi-camera switching/torch races and hardened offline storage & security"
   ]
 }
