@@ -12,7 +12,7 @@
  * - Zero per-frame DOM allocations: persistent offscreen canvas with willReadFrequently
  */
 
-import { FaceMesh, Results } from '@mediapipe/face_mesh';
+import type { FaceMesh, Results } from '@mediapipe/face_mesh';
 import { FaceTrackingResult, LightingCondition, NormalizedLandmark } from '../types/triage';
 
 export interface FaceMeshEngineConfig {
@@ -303,6 +303,30 @@ export class FaceMeshEngine {
     return this.enhancedCanvas;
   }
 
+  private loadMediaPipeScript(config?: FaceMeshEngineConfig): void {
+    if (typeof document === 'undefined') {
+      this.isMediaPipeDisabled = true;
+      return;
+    }
+    const existing = document.querySelector('script[data-triagelens-mediapipe]') as HTMLScriptElement | null;
+    if (existing) {
+      if ((globalThis as any)?.FaceMesh) {
+        this.initFaceMesh(config);
+      } else {
+        existing.addEventListener('load', () => this.initFaceMesh(config), { once: true });
+        existing.addEventListener('error', () => { this.isMediaPipeDisabled = true; }, { once: true });
+      }
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = '/mediapipe/face_mesh/face_mesh.js';
+    script.async = true;
+    script.dataset.triagelensMediapipe = 'true';
+    script.onload = () => this.initFaceMesh(config);
+    script.onerror = () => { this.isMediaPipeDisabled = true; };
+    document.head.appendChild(script);
+  }
+
   private initFaceMesh(config?: FaceMeshEngineConfig): void {
     if (this.isInitializing || this.isInitialized) return;
     this.isInitializing = true;
@@ -312,7 +336,10 @@ export class FaceMeshEngine {
         config?.locateFile ??
         ((file: string) => (file.startsWith('http') || file.startsWith('/') ? file : `/mediapipe/face_mesh/${file}`));
 
-      const FaceMeshConstructor = (FaceMesh as any)?.FaceMesh || FaceMesh;
+      // MediaPipe's classic script publishes a global `FaceMesh`. The npm file is an IIFE with no ESM
+      // export, so an `import { FaceMesh }` resolves to undefined in the production bundle.
+      const globalFaceMesh = (globalThis as any)?.FaceMesh;
+      const FaceMeshConstructor = globalFaceMesh?.FaceMesh || globalFaceMesh;
       if (typeof FaceMeshConstructor === 'function') {
         this.faceMesh = new FaceMeshConstructor({ locateFile });
         this.faceMesh?.setOptions({
@@ -355,7 +382,7 @@ export class FaceMeshEngine {
           this.isWasmInitialized = true;
         }
       } else {
-        this.isMediaPipeDisabled = true;
+        this.loadMediaPipeScript(config);
       }
     } catch (err) {
       console.warn('FaceMesh initialization failed; optical forehead tracker active:', err);

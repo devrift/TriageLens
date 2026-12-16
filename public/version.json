@@ -1,14 +1,14 @@
 {
-  "version": "1.2.16",
-  "versionCode": 22,
+  "version": "1.2.17",
+  "versionCode": 23,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.16 Available",
+  "title": "TriageLens v1.2.17 Available",
   "releaseNotes": [
-    "Fixed MediaPipe FaceMesh WASM initialization race and missing binary asset that previously caused live mesh dropouts and optical center-crop fallback",
-    "Added 4-channel adaptive Face rPPG selection (Merged POS/GR + isolated Forehead POS/GR) to maintain accuracy with eyeglasses, beards, and asymmetrical room shadows",
-    "Verified 0.13 BPM MAE across real portrait videos in Headless Chromium with WebRTC + MediaPipe WASM and 98.6% (+-3 BPM) across 500 adversarial sessions"
+    "Fixed the face mesh not loading in the live app: the 468-point MediaPipe tracker now loads from the bundled script, so face scans track your forehead and both cheeks instead of a blind centre box",
+    "New TriageLens app icon, favicon, Android launcher icons and splash screens in the dark glass theme",
+    "Android builds now use one shared signing key so future updates install over the old app with no package conflict. Uninstall the old app once, then install this build"
   ]
 }

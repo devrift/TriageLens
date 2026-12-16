@@ -1478,12 +1478,21 @@ export function fuseHeartRateEstimates(
       return isRegular ? 0.35 * peakBpm + 0.65 * fftBpm : 0.20 * peakBpm + 0.80 * fftBpm;
     }
 
-    // If low-frequency head sway dragged FFT below 56-60 BPM while 4+ regular IBIs lock >= 66 BPM
+    // If low-frequency head sway or a half-frequency harmonic dragged FFT below 62 BPM
+    // while 4+ steady IBIs lock a plausible cardiac peak (66-145 BPM), trust the beat timing.
     const swayProtectedRegular =
       isRegular ||
       veryRegular ||
       (ibiStats !== undefined && ibiStats.count >= 6 && ibiStats.coefficientOfVariation <= 0.18);
-    if (fftBpm < 60.0 && peakBpm >= 66.0 && swayProtectedRegular && sqi < 0.78) {
+    const steadyIbi =
+      ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.20;
+    const fftNearHalfOfPeak = Math.abs(peakBpm - 2.0 * fftBpm) <= 0.14 * peakBpm;
+    if (
+      fftBpm < 62.0 &&
+      peakBpm >= 66.0 &&
+      peakBpm <= 145.0 &&
+      ((swayProtectedRegular && sqi < 0.78) || (steadyIbi && (fftNearHalfOfPeak || (peakBpm <= 105.0 && sqi < 0.80))))
+    ) {
       return peakBpm;
     }
 
