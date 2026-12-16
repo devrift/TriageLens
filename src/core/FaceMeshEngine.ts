@@ -13,7 +13,15 @@
  */
 
 import type { FaceMesh, Results } from '@mediapipe/face_mesh';
-import { FaceTrackingResult, LightingCondition, NormalizedLandmark } from '../types/triage';
+import {
+  FacePoseEstimate,
+  FaceTrackingResult,
+  LightingCondition,
+  NerveZoneId,
+  NerveZoneOverlay,
+  NerveZoneStatus,
+  NormalizedLandmark,
+} from '../types/triage';
 
 export interface FaceMeshEngineConfig {
   locateFile?: (file: string) => string;
@@ -63,6 +71,77 @@ export class FaceMeshEngine {
     LEFT_MOUTH_CORNER: 291,
     NASION: 168,
     CHIN_TIP: 152,
+  } as const;
+
+  // Facial nerve guide (cranial nerve VII) mapped onto the 468-point face mesh.
+  // These are educational surface regions where the nerve branches travel — NOT a medical test.
+  public static readonly NERVE_ZONE_DEFS: ReadonlyArray<{
+    id: NerveZoneId;
+    label: string;
+    region: string;
+    anchorIndex: number;
+    paths: ReadonlyArray<ReadonlyArray<number>>;
+  }> = [
+    {
+      id: 'temporal',
+      label: 'Temporal',
+      region: 'Forehead & eyebrow',
+      anchorIndex: 105,
+      paths: [
+        [109, 67, 105, 66, 107, 55, 65],
+        [338, 297, 334, 296, 336, 285, 295],
+      ],
+    },
+    {
+      id: 'zygomatic',
+      label: 'Zygomatic',
+      region: 'Under-eye & upper cheek',
+      anchorIndex: 50,
+      paths: [
+        [118, 119, 120, 121, 128, 50, 101],
+        [347, 348, 349, 350, 357, 280, 330],
+      ],
+    },
+    {
+      id: 'buccal',
+      label: 'Buccal',
+      region: 'Cheek & upper lip',
+      anchorIndex: 205,
+      paths: [
+        [101, 205, 187, 137, 177, 215, 138],
+        [330, 425, 411, 361, 401, 435, 367],
+      ],
+    },
+    {
+      id: 'marginal',
+      label: 'Marginal mandibular',
+      region: 'Lower lip & chin',
+      anchorIndex: 172,
+      paths: [
+        [61, 146, 91, 181, 84, 58, 172],
+        [291, 375, 321, 405, 314, 288, 397],
+      ],
+    },
+    {
+      id: 'cervical',
+      label: 'Cervical',
+      region: 'Chin & jaw line',
+      anchorIndex: 152,
+      paths: [
+        [152, 148, 176, 149, 150, 136, 172, 377, 400, 378, 379, 365, 397],
+      ],
+    },
+  ];
+
+  /** Head-pose limits inside which the mesh and nerve zones are trusted for a scan. */
+  public static readonly POSE_LIMITS = {
+    maxYawDeg: 24,
+    maxPitchDeg: 24,
+    maxRollDeg: 15,
+    minFaceArea: 0.06,
+    maxFaceArea: 0.72,
+    maxCenterOffsetX: 0.16,
+    maxCenterOffsetY: 0.18,
   } as const;
 
   private faceMesh: FaceMesh | null = null;
@@ -605,6 +684,29 @@ export class FaceMeshEngine {
 
       const validation = FaceMeshEngine.validateMobilePortraitFraming(landmarks);
       if (validation.isTrackingValid) {
+        const aspectRatio = videoHeight > 0 ? videoWidth / videoHeight : 1.0;
+        const facePose = FaceMeshEngine.computeFacePose(landmarks, aspectRatio);
+        const nerve = FaceMeshEngine.evaluateNerveZones(landmarks, facePose);
+        const overlaySubset = this.populateOverlayLandmarks(landmarks);
+
+        // Face turned, tilted, too far or too close: hold the scan and guide the user to adjust.
+        if (!facePose.angleOk) {
+          return {
+            foreheadRgb: [0, 0, 0],
+            luma: 0.0,
+            rawForeheadRgb: [0, 0, 0],
+            asymmetryDelta: 0.0,
+            isTrackingValid: false,
+            motionDetected: false,
+            hasLandmarks: true,
+            landmarks: overlaySubset,
+            facePose,
+            nerveZones: nerve.statuses,
+            nerveOverlay: nerve.overlay,
+            trackingHint: facePose.guidance ?? 'Hold your face straight toward the camera',
+          };
+        }
+
         if (this.missedLandmarkFrames === 0) {
           this.lastValidLandmarks = landmarks;
         }
@@ -622,9 +724,7 @@ export class FaceMeshEngine {
           rawLuma
         );
 
-        const aspectRatio = videoHeight > 0 ? videoWidth / videoHeight : 1.0;
         const asymmetryDelta = FaceMeshEngine.calculateStrokeAsymmetry(landmarks, aspectRatio);
-        const overlaySubset = this.populateOverlayLandmarks(landmarks);
 
         const lightingDiag = this.classifyLightingCondition(rawLuma);
 
@@ -644,7 +744,12 @@ export class FaceMeshEngine {
           landmarks: overlaySubset,
           lightingCondition: lightingDiag.condition,
           lightingHint: lightingDiag.hint,
-          trackingHint: motionDetected ? 'Hold still — take a calm breath' : undefined,
+          trackingHint: motionDetected
+            ? 'Hold still — take a calm breath'
+            : (!nerve.allVisible ? 'Keep your whole face inside the oval to trace every nerve zone' : undefined),
+          facePose,
+          nerveZones: nerve.statuses,
+          nerveOverlay: nerve.overlay,
         };
       }
 
@@ -1158,6 +1263,179 @@ export class FaceMeshEngine {
     }
 
     return { isTrackingValid: true };
+  }
+
+  /**
+   * Estimate coarse head pose and framing from 468 face-mesh points.
+   * Used to tell the user how to adjust their face toward the camera and angle.
+   */
+  public static computeFacePose(
+    landmarks: NormalizedLandmark[],
+    aspectRatio: number = 1.0
+  ): FacePoseEstimate {
+    const ar = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1.0;
+    const get = (i: number) => landmarks[i];
+    const l33 = get(33); // right eye outer corner (image left)
+    const l263 = get(263); // left eye outer corner (image right)
+    const l1 = get(1); // nose tip
+    const l168 = get(168); // nasion
+    const l152 = get(152); // chin tip
+    const l10 = get(10); // forehead top
+    const l234 = get(234); // right face edge
+    const l454 = get(454); // left face edge
+
+    const ok = (p?: NormalizedLandmark) => Boolean(p && Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (!ok(l33) || !ok(l263) || !ok(l1) || !ok(l168) || !ok(l152) || !ok(l10) || !ok(l234) || !ok(l454)) {
+      return {
+        yawDeg: 0,
+        pitchDeg: 0,
+        rollDeg: 0,
+        faceArea: 0,
+        centered: false,
+        angleOk: false,
+        guidance: 'Look straight toward the camera so your whole face is visible',
+      };
+    }
+
+    const eyeDx = (l263!.x - l33!.x) * ar;
+    const eyeDy = l263!.y - l33!.y;
+    const rollDeg = (Math.atan2(eyeDy, eyeDx) * 180) / Math.PI;
+
+    const eyeMidX = ((l33!.x + l263!.x) / 2) * ar;
+    const iod = Math.max(0.02, Math.abs(eyeDx));
+    const noseDx = l1!.x * ar - eyeMidX;
+    const yawDeg = (Math.atan2(noseDx, iod * 0.55) * 180) / Math.PI;
+
+    // Vertical nose position between nasion and chin changes with chin tilt.
+    // Frontal adult faces sit near 0.70 (nasion-to-nose shorter than nose-to-chin).
+    const upper = Math.max(0.01, l1!.y - l168!.y);
+    const lower = Math.max(0.01, l152!.y - l1!.y);
+    const ratio = upper / lower;
+    const pitchDeg = Math.max(-35, Math.min(35, (0.70 - ratio) * 70));
+
+    const minX = Math.min(l10!.x, l152!.x, l234!.x, l454!.x, l33!.x, l263!.x);
+    const maxX = Math.max(l10!.x, l152!.x, l234!.x, l454!.x, l33!.x, l263!.x);
+    const minY = Math.min(l10!.y, l152!.y, l234!.y, l454!.y, l33!.y, l263!.y);
+    const maxY = Math.max(l10!.y, l152!.y, l234!.y, l454!.y, l33!.y, l263!.y);
+    const faceArea = Math.max(0, maxX - minX) * Math.max(0, maxY - minY);
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+
+    const L = FaceMeshEngine.POSE_LIMITS;
+    const tooSmall = faceArea < L.minFaceArea;
+    const tooLarge = faceArea > L.maxFaceArea;
+    const centered = Math.abs(cx - 0.5) <= L.maxCenterOffsetX && Math.abs(cy - 0.5) <= L.maxCenterOffsetY;
+    const yawOk = Math.abs(yawDeg) <= L.maxYawDeg;
+    const pitchOk = Math.abs(pitchDeg) <= L.maxPitchDeg;
+    const rollOk = Math.abs(rollDeg) <= L.maxRollDeg;
+
+    let guidance: string | undefined;
+    if (tooSmall) {
+      guidance = 'Move a little closer to the camera';
+    } else if (tooLarge) {
+      guidance = 'Move back a little so your whole face fits';
+    } else if (!centered) {
+      guidance = 'Center your face inside the oval';
+    } else if (!rollOk) {
+      guidance = 'Keep your head upright — do not tilt it';
+    } else if (!yawOk) {
+      guidance = 'Turn your head slowly until both cheeks look even';
+    } else if (!pitchOk) {
+      guidance = 'Hold your head level and look straight at the camera';
+    }
+
+    return {
+      yawDeg: Math.round(yawDeg * 10) / 10,
+      pitchDeg: Math.round(pitchDeg * 10) / 10,
+      rollDeg: Math.round(rollDeg * 10) / 10,
+      faceArea: Math.round(faceArea * 1000) / 1000,
+      centered,
+      angleOk: centered && !tooSmall && !tooLarge && yawOk && pitchOk && rollOk,
+      guidance,
+    };
+  }
+
+  /**
+   * Build facial nerve zone polylines and mark which regions are clearly visible.
+   * Visibility uses landmark bounds, per-path spread (foreshortening) and head pose.
+   */
+  public static evaluateNerveZones(
+    landmarks: NormalizedLandmark[],
+    pose: FacePoseEstimate
+  ): { statuses: NerveZoneStatus[]; overlay: NerveZoneOverlay[]; allVisible: boolean } {
+    const statuses: NerveZoneStatus[] = [];
+    const overlay: NerveZoneOverlay[] = [];
+    const yawOk = Math.abs(pose.yawDeg) <= 26;
+    const pitchOk = Math.abs(pose.pitchDeg) <= 26;
+    const rollOk = Math.abs(pose.rollDeg) <= 18;
+
+    for (const def of FaceMeshEngine.NERVE_ZONE_DEFS) {
+      const paths: Array<Array<{ x: number; y: number }>> = [];
+      let allPointsValid = true;
+      let allInFrame = true;
+      let allPathsSpread = true;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
+      for (const pathIndices of def.paths) {
+        const pts: Array<{ x: number; y: number }> = [];
+        let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity, pMaxY = -Infinity;
+        for (const idx of pathIndices) {
+          const lm = landmarks[idx];
+          if (!lm || !Number.isFinite(lm.x) || !Number.isFinite(lm.y)) {
+            allPointsValid = false;
+            continue;
+          }
+          const pt = { x: lm.x, y: lm.y };
+          pts.push(pt);
+          if (pt.x < pMinX) pMinX = pt.x;
+          if (pt.x > pMaxX) pMaxX = pt.x;
+          if (pt.y < pMinY) pMinY = pt.y;
+          if (pt.y > pMaxY) pMaxY = pt.y;
+          if (pt.x < 0.015 || pt.x > 0.985 || pt.y < 0.015 || pt.y > 0.985) allInFrame = false;
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        const spanX = pMaxX - pMinX;
+        const spanY = pMaxY - pMinY;
+        if (pts.length < 2 || Math.max(spanX, spanY) < 0.012) allPathsSpread = false;
+        paths.push(pts);
+      }
+
+      let poseOk = rollOk;
+      if (def.id === 'temporal') poseOk = poseOk && Math.abs(pose.pitchDeg) <= 28;
+      if (def.id === 'zygomatic' || def.id === 'buccal') poseOk = poseOk && yawOk;
+      if (def.id === 'marginal') poseOk = poseOk && pitchOk;
+      if (def.id === 'cervical') poseOk = poseOk && Math.abs(pose.pitchDeg) <= 26;
+
+      const visible =
+        allPointsValid &&
+        allInFrame &&
+        allPathsSpread &&
+        poseOk &&
+        Number.isFinite(minX) &&
+        (maxX - minX) >= 0.02 &&
+        (maxY - minY) >= 0.015 &&
+        pose.faceArea >= FaceMeshEngine.POSE_LIMITS.minFaceArea;
+
+      const status: NerveZoneStatus = {
+        id: def.id,
+        label: def.label,
+        region: def.region,
+        visible,
+      };
+      statuses.push(status);
+
+      const anchor = landmarks[def.anchorIndex];
+      const labelPoint = anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)
+        ? { x: anchor.x, y: anchor.y }
+        : { x: Number.isFinite(minX) ? (minX + maxX) / 2 : 0.5, y: Number.isFinite(minY) ? (minY + maxY) / 2 : 0.5 };
+
+      overlay.push({ ...status, paths, labelPoint });
+    }
+
+    return { statuses, overlay, allVisible: statuses.every((z) => z.visible) };
   }
 
   /**

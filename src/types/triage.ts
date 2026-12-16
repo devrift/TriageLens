@@ -133,6 +133,38 @@ export class CameraStreamError extends Error {
 /**
  * Results returned from per-frame facial tracking.
  */
+export type NerveZoneId = 'temporal' | 'zygomatic' | 'buccal' | 'marginal' | 'cervical';
+
+export interface NerveZoneStatus {
+  id: NerveZoneId;
+  label: string;
+  /** Plain-English facial region where this branch of the facial nerve runs. */
+  region: string;
+  visible: boolean;
+}
+
+export interface NerveZoneOverlay extends NerveZoneStatus {
+  /** Polylines in normalized video coordinates [0..1]. */
+  paths: Array<Array<{ x: number; y: number }>>;
+  /** Point where the short on-screen label sits, in normalized coordinates. */
+  labelPoint: { x: number; y: number };
+}
+
+export interface FacePoseEstimate {
+  /** Approximate head turn in degrees (+ = nose moved toward the right of the frame). */
+  yawDeg: number;
+  /** Approximate chin tilt in degrees (+ = chin toward chest). */
+  pitchDeg: number;
+  /** Eye-line roll in degrees (+ = right side of image lower). */
+  rollDeg: number;
+  /** Face bounding box area as a fraction of the frame. */
+  faceArea: number;
+  centered: boolean;
+  angleOk: boolean;
+  /** Calm instruction when the face needs to move or turn. */
+  guidance?: string;
+}
+
 export interface FaceTrackingResult {
   foreheadRgb: [number, number, number];
   /** Unscaled raw optical RGB before any low-light exposure boost (prevents gain drift in POS rPPG). */
@@ -152,6 +184,9 @@ export interface FaceTrackingResult {
   lightingCondition?: LightingCondition;
   lightingHint?: string;
   trackingHint?: string;
+  facePose?: FacePoseEstimate;
+  nerveZones?: NerveZoneStatus[];
+  nerveOverlay?: NerveZoneOverlay[];
 }
 
 /**

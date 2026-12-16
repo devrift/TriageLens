@@ -42,7 +42,10 @@ export interface TriageCoordinatorCallbacks {
   onWaveformSample?: (sample: number, timestamp: number) => void;
   onQualityDiagnostic?: (diagnostic: QualityDiagnostic) => void;
   onLiveTelemetry?: (snapshot: LiveTelemetrySnapshot) => void;
-  onFaceLandmarks?: (landmarks: Array<{ x: number; y: number }> | null) => void;
+  onFaceLandmarks?: (
+    landmarks: Array<{ x: number; y: number }> | null,
+    nerveOverlay?: import('../types/triage').NerveZoneOverlay[] | null
+  ) => void;
   onScanComplete?: (telemetry: VitalsTelemetry) => void;
   onError?: (error: Error) => void;
 }
@@ -163,7 +166,12 @@ export class TriageCoordinator {
   public onWaveformSample: ((sample: number, timestamp: number) => void) | null = null;
   public onQualityDiagnostic: ((diagnostic: QualityDiagnostic) => void) | null = null;
   public onLiveTelemetry: ((snapshot: LiveTelemetrySnapshot) => void) | null = null;
-  public onFaceLandmarks: ((landmarks: Array<{ x: number; y: number }> | null) => void) | null = null;
+  public onFaceLandmarks:
+    | ((
+        landmarks: Array<{ x: number; y: number }> | null,
+        nerveOverlay?: import('../types/triage').NerveZoneOverlay[] | null
+      ) => void)
+    | null = null;
   public onScanComplete: ((telemetry: VitalsTelemetry) => void) | null = null;
   public onError: ((error: Error) => void) | null = null;
 
@@ -449,7 +457,7 @@ export class TriageCoordinator {
             trackingHint = faceResult.trackingHint;
           }
           if (faceResult && faceResult.hasLandmarks && faceResult.landmarks) {
-            this.onFaceLandmarks?.(faceResult.landmarks);
+            this.onFaceLandmarks?.(faceResult.landmarks, faceResult.nerveOverlay ?? null);
           } else {
             this.onFaceLandmarks?.(null);
           }

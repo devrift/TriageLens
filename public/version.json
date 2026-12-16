@@ -1,14 +1,14 @@
 {
-  "version": "1.2.17",
-  "versionCode": 23,
+  "version": "1.2.18",
+  "versionCode": 24,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.17 Available",
+  "title": "TriageLens v1.2.18 Available",
   "releaseNotes": [
-    "Fixed the face mesh not loading in the live app: the 468-point MediaPipe tracker now loads from the bundled script, so face scans track your forehead and both cheeks instead of a blind centre box",
-    "New TriageLens app icon, favicon, Android launcher icons and splash screens in the dark glass theme",
-    "Android builds now use one shared signing key so future updates install over the old app with no package conflict. Uninstall the old app once, then install this build"
+    "New Facial Nerve Map on the face mesh: traces the five facial nerve regions (temporal, zygomatic, buccal, marginal mandibular, cervical). Each zone turns green when clearly tracked and amber when hidden",
+    "Face angle guidance: if your head is turned, tilted, off-centre, too close or too far, the scan pauses and tells you how to adjust your face toward the camera. The nerve strip shows how many zones are traced",
+    "Keeps the v1.2.17 fixes: working 468-point MediaPipe face mesh, new icon, and shared Android signing key so updates install over old builds"
   ]
 }

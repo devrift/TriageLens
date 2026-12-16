@@ -11,6 +11,7 @@
 import { Capacitor } from '@capacitor/core';
 import {
   LiveTelemetrySnapshot,
+  NerveZoneOverlay,
   QualityDiagnostic,
   ScanMode,
   TriageState,
@@ -102,6 +103,9 @@ class TriageAppUI {
   private sqiUnitEl!: HTMLElement;
   private asymmetryEl!: HTMLElement;
   private asymmetrySubEl!: HTMLElement;
+  private nerveZoneStrip: HTMLElement | null = null;
+  private nerveZoneSignature = '';
+  private nerveStripHideTimer: number | null = null;
   private rhythmEl!: HTMLElement;
   private rhythmSubEl!: HTMLElement;
   private stressEl!: HTMLElement;
@@ -701,6 +705,7 @@ class TriageAppUI {
     this.btnTorchToggle = document.getElementById('btn-torch-toggle') as HTMLButtonElement;
     this.torchStatusLabel = document.getElementById('torch-status-label') as HTMLElement;
     this.lowLightBadge = document.getElementById('low-light-badge') as HTMLElement;
+    this.nerveZoneStrip = document.getElementById('nerve-zone-strip');
 
     const markVideoReady = () => {
       if (this.videoEl.srcObject && this.videoEl.readyState >= 2 && (this.coordinator.isScanRunning() || this.isStartingScan)) {
@@ -1063,14 +1068,40 @@ class TriageAppUI {
     }
   }
 
-  private clearFaceOverlay(): void {
+  private clearFaceOverlay(immediate: boolean = true): void {
     this.cameraPillFrame?.classList.remove('has-face-mesh');
+    if (this.nerveStripHideTimer !== null) {
+      window.clearTimeout(this.nerveStripHideTimer);
+      this.nerveStripHideTimer = null;
+    }
+    if (immediate) {
+      this.nerveZoneStrip?.classList.remove('visible');
+      this.nerveZoneSignature = '';
+    } else {
+      this.scheduleNerveStripHide();
+    }
     if (this.faceOverlayCtx && this.faceOverlayCanvas) {
       this.faceOverlayCtx.clearRect(0, 0, this.faceOverlayCanvas.width, this.faceOverlayCanvas.height);
     }
   }
 
-  private renderFaceOverlay(landmarks: Array<{ x: number; y: number }> | null): void {
+  private scheduleNerveStripHide(): void {
+    if (!this.nerveZoneStrip) return;
+    if (this.nerveStripHideTimer !== null) {
+      window.clearTimeout(this.nerveStripHideTimer);
+    }
+    // Short grace period hides only real loss of tracking, not single-frame MediaPipe misses.
+    this.nerveStripHideTimer = window.setTimeout(() => {
+      this.nerveStripHideTimer = null;
+      this.nerveZoneStrip?.classList.remove('visible');
+      this.nerveZoneSignature = '';
+    }, 700);
+  }
+
+  private renderFaceOverlay(
+    landmarks: Array<{ x: number; y: number }> | null,
+    nerveOverlay: NerveZoneOverlay[] | null = null
+  ): void {
     if (
       !this.faceOverlayCtx ||
       !this.faceOverlayCanvas ||
@@ -1079,7 +1110,7 @@ class TriageAppUI {
       this.currentMode !== 'face' ||
       !this.coordinator.isScanRunning()
     ) {
-      this.clearFaceOverlay();
+      this.clearFaceOverlay(false);
       return;
     }
 
@@ -1192,6 +1223,85 @@ class TriageAppUI {
       ctx.fill();
     }
     ctx.restore();
+
+    // 6. Facial nerve guide overlay (green = traced, amber = adjust your face)
+    if (nerveOverlay && nerveOverlay.length > 0) {
+      const normX = (nx: number) => (nx * renderedW - offsetX) * dpr;
+      const normY = (ny: number) => (ny * renderedH - offsetY) * dpr;
+      ctx.save();
+      for (const zone of nerveOverlay) {
+        const color = zone.visible ? 'rgba(52, 199, 89, 0.94)' : 'rgba(255, 159, 10, 0.96)';
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = Math.max(1.2, 1.5 * dpr);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        for (const path of zone.paths) {
+          if (path.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(normX(path[0].x), normY(path[0].y));
+          for (let i = 1; i < path.length; i++) ctx.lineTo(normX(path[i].x), normY(path[i].y));
+          ctx.stroke();
+          for (const p of path) {
+            ctx.beginPath();
+            ctx.arc(normX(p.x), normY(p.y), Math.max(1, 1.25 * dpr), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        const lx = normX(zone.labelPoint.x);
+        const ly = normY(zone.labelPoint.y);
+        const label = zone.label.toUpperCase();
+        ctx.font = `600 ${Math.max(8, 8.5 * dpr)}px Inter, system-ui, sans-serif`;
+        const tw = ctx.measureText(label).width;
+        const padX = 4 * dpr;
+        const bh = 13 * dpr;
+        const bx = Math.min(cw - tw - padX * 2 - 2, Math.max(2, lx - tw / 2 - padX));
+        const by = Math.min(ch - bh - 2, Math.max(2, ly - bh - 4 * dpr));
+        ctx.fillStyle = 'rgba(4, 10, 14, 0.72)';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw + padX * 2, bh, 5 * dpr);
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + padX, by + bh / 2 + 0.5);
+      }
+      ctx.restore();
+    }
+    this.updateNerveZoneStrip(nerveOverlay ?? null);
+  }
+
+  private updateNerveZoneStrip(nerveOverlay: NerveZoneOverlay[] | null): void {
+    const strip = this.nerveZoneStrip;
+    if (!strip) return;
+    if (this.nerveStripHideTimer !== null) {
+      window.clearTimeout(this.nerveStripHideTimer);
+      this.nerveStripHideTimer = null;
+    }
+    if (!nerveOverlay || nerveOverlay.length === 0) {
+      if (strip.classList.contains('visible') || this.nerveZoneSignature !== '') {
+        this.scheduleNerveStripHide();
+      }
+      return;
+    }
+    const signature = nerveOverlay.map((z) => `${z.id}:${z.visible ? 1 : 0}`).join('|');
+    if (signature === this.nerveZoneSignature) return;
+    this.nerveZoneSignature = signature;
+    const visibleCount = nerveOverlay.filter((z) => z.visible).length;
+    const chips = nerveOverlay
+      .map(
+        (z) =>
+          `<span class="nerve-chip${z.visible ? '' : ' off'}"><i></i>${z.label}${z.visible ? '' : ' · adjust'}</span>`
+      )
+      .join('');
+    const hint =
+      visibleCount === nerveOverlay.length
+        ? 'Facial nerve guide · all zones traced'
+        : 'Facial nerve guide · adjust your face until every zone turns green';
+    strip.innerHTML =
+      `<div class="nerve-strip-head"><span class="nerve-strip-title">Facial Nerve Map</span>` +
+      `<span class="nerve-strip-count">${visibleCount}/${nerveOverlay.length}</span></div>` +
+      `<div class="nerve-chips">${chips}</div><div class="nerve-strip-hint">${hint}</div>`;
+    strip.classList.add('visible');
   }
 
   private initLandingEffects(): void {
@@ -1329,7 +1439,7 @@ class TriageAppUI {
       onWaveformSample: (sample: number) => this.handleWaveformSample(sample),
       onQualityDiagnostic: (diag: QualityDiagnostic) => this.handleQualityDiagnostic(diag),
       onLiveTelemetry: (snap: LiveTelemetrySnapshot) => this.handleLiveTelemetry(snap),
-      onFaceLandmarks: (landmarks) => this.renderFaceOverlay(landmarks),
+      onFaceLandmarks: (landmarks, nerveOverlay) => this.renderFaceOverlay(landmarks, nerveOverlay ?? null),
       onScanComplete: (telemetry: VitalsTelemetry) => this.handleScanComplete(telemetry),
       onError: (err: Error) => this.handleError(err),
     });
