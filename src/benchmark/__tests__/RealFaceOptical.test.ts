@@ -573,4 +573,68 @@ describe('Real-World FaceMesh & Camera Artifact Stress Verification', () => {
       finger.destroy();
     }
   });
+
+  it('preserves accurate mid-scan Face rPPG BPM when trailing tail seconds get corrupted by blink/motion', async () => {
+    const originalPerf = globalThis.performance;
+    let mockTime = 1000;
+    let simSec = 0;
+    (globalThis as any).performance = { now: () => mockTime };
+
+    try {
+      let completed: VitalsTelemetry | null = null;
+      const landmarks = buildAnatomicalLandmarks();
+      const coordinator = new TriageCoordinator({
+        calibrationDurationMs: 2000,
+        scanDurationMs: 15000,
+        sqiThreshold: 0.50,
+        minLumaThreshold: 40,
+      }, {
+        onScanComplete: (t) => {
+          completed = t;
+        },
+      });
+
+      (coordinator as any).attachedVideoEl = { readyState: 4, videoWidth: 640, videoHeight: 480 } as HTMLVideoElement;
+      (coordinator as any).isRunning = true;
+      (coordinator as any).mode = 'face';
+      (coordinator as any).transitionTo('CALIBRATING');
+      (coordinator as any).faceEngine = {
+        processFrame: async () => {
+          const isTailArtifact = simSec >= 13.5; // Last 3.5s corrupted by blink/head-tilt spike at 2.6 Hz (~156 BPM)
+          const pulse = isTailArtifact
+            ? 2.2 * Math.sin(2.0 * Math.PI * 2.60 * simSec) + 0.4 * Math.sin(2.0 * Math.PI * (82.0 / 60.0) * simSec)
+            : Math.sin(2.0 * Math.PI * (82.0 / 60.0) * simSec) + 0.2 * Math.sin(4.0 * Math.PI * (82.0 / 60.0) * simSec);
+          const rawR = 165 + 0.5 * pulse;
+          const rawG = 122 - 1.4 * pulse;
+          const rawB = 98 + 0.2 * pulse;
+          return {
+            foreheadRgb: [rawR, rawG, rawB] as [number, number, number],
+            rawForeheadRgb: [rawR, rawG, rawB] as [number, number, number],
+            luma: 120,
+            rawLuma: 120,
+            asymmetryDelta: 0.02,
+            isTrackingValid: true,
+            motionDetected: false,
+            hasLandmarks: true,
+            landmarks,
+          };
+        },
+        reset: () => {},
+        destroy: () => {},
+      };
+
+      for (let i = 0; i <= 525; i++) {
+        simSec = i / 30.0;
+        mockTime = 1000 + Math.round(simSec * 1000);
+        await (coordinator as any).processLoop();
+        if (completed) break;
+      }
+
+      expect(completed).not.toBeNull();
+      expect(Math.abs(completed!.heartRateBpm - 82.0)).toBeLessThan(2.5);
+      coordinator.destroy();
+    } finally {
+      (globalThis as any).performance = originalPerf;
+    }
+  });
 });

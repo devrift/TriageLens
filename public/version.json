@@ -1,14 +1,14 @@
 {
-  "version": "1.2.13",
-  "versionCode": 19,
+  "version": "1.2.14",
+  "versionCode": 20,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.13 Available",
+  "title": "TriageLens v1.2.14 Available",
   "releaseNotes": [
-    "Fixed background FaceMesh landmark consumption and removed manual camera shutter reset so video brightness never drops on scan start",
-    "Added calm directional face positioning guidance (center, closer, farther back, chin/tilt cues) and extended scan recovery grace to 4s",
-    "Human-friendly scan status cues across Face & Finger modes with zero harsh error interrupts on brief movement"
+    "Prevented late end-of-scan Face rPPG spikes from overwriting accurate mid-scan heart rate via multi-window consensus and regular-IBI protection",
+    "Centered text across all app buttons and decluttered redundant overlays on the camera pill frame",
+    "Preserved smooth real-time face & finger PPG guidance and locked consistent APK update signing"
   ]
 }

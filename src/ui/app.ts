@@ -1605,8 +1605,9 @@ class TriageAppUI {
     const shouldGlowFill = this.isScreenFillLatched;
     this.cameraPillFrame.classList.toggle('low-light-fill', shouldGlowFill);
     document.getElementById('app-shell')?.classList.toggle('low-light-screen-assist', shouldGlowFill);
+    // Keep camera frame clutter-free (top status pill already displays Low-Light Boost)
     if (this.lowLightBadge) {
-      this.lowLightBadge.style.display = shouldGlowFill ? 'inline-flex' : 'none';
+      this.lowLightBadge.style.display = 'none';
     }
     this.syncTorchToggleUi();
 

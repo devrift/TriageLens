@@ -1383,7 +1383,7 @@ export function fuseHeartRateEstimates(
     }
 
     const delta = Math.abs(peakBpm - fftBpm);
-    const isRegular = ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.12;
+    const isRegular = ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.14;
     const veryRegular = ibiStats !== undefined && ibiStats.count >= 5 && ibiStats.coefficientOfVariation <= 0.10;
 
     if (delta <= 3.0) {
@@ -1393,6 +1393,11 @@ export function fuseHeartRateEstimates(
     // If low-frequency artifact dragged moderate-SQI FFT below 62 BPM while 5+ IBIs are tightly locked >= 72 BPM
     if (veryRegular && fftBpm < 62.0 && peakBpm >= 72.0 && sqi < 0.62) {
       return peakBpm;
+    }
+
+    // On real-world Face rPPG with moderate SQI (< 0.68), trust regular temporal IBIs over wild spectral outliers
+    if (isRegular && sqi < 0.68) {
+      return delta <= 12.0 ? 0.68 * peakBpm + 0.32 * fftBpm : peakBpm;
     }
 
     if (sqi >= 0.25) {

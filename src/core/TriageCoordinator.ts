@@ -88,6 +88,7 @@ export class TriageCoordinator {
   // Buffers for final analysis
   private readonly acquiredSamples: number[] = [];
   private readonly acquiredRawSamples: number[] = [];
+  private readonly acquiredLiveBpms: number[] = [];
   private readonly asymmetryScores: number[] = [];
   private hasDetectedFaceLandmarks: boolean = false;
   private latestRawSample: number = 0;
@@ -270,6 +271,7 @@ export class TriageCoordinator {
     this.fingerEngine?.reset?.();
     this.acquiredSamples.length = 0;
     this.acquiredRawSamples.length = 0;
+    this.acquiredLiveBpms.length = 0;
     this.asymmetryScores.length = 0;
     this.hasDetectedFaceLandmarks = false;
     this.latestRawSample = 0;
@@ -689,11 +691,17 @@ export class TriageCoordinator {
     const filtered = this.biquadCascade.process(pulse);
     this.latestFilteredSample = filtered;
     this.sqiEngine.push(filtered);
-    this.peakDetector.process(timestamp, filtered);
+    const detectedPeak = this.peakDetector.process(timestamp, filtered);
 
     if (this.state === 'ACQUIRING') {
       this.acquiredSamples.push(filtered);
       this.acquiredRawSamples.push(pulse);
+      if (detectedPeak && detectedPeak.bpm >= 38.0 && detectedPeak.bpm <= 210.0) {
+        const stats = this.peakDetector.getIbiStats();
+        if (stats.count >= 4 && stats.coefficientOfVariation <= 0.16) {
+          this.acquiredLiveBpms.push(detectedPeak.bpm);
+        }
+      }
     }
 
     this.onWaveformSample?.(filtered, timestamp);
@@ -704,16 +712,21 @@ export class TriageCoordinator {
    */
   private finalizeAnalysis(): void {
     let sqiEval = this.sqiEngine.evaluate(this.config.sampleRateHz);
-    if (this.acquiredSamples.length >= 280) {
-      // Also check middle clean window so trailing micro-motion doesn't penalize a clean scan
-      const midStart = Math.floor((this.acquiredSamples.length - 256) / 2);
-      const midSqi = new SignalQualityIndex();
-      for (let i = midStart; i < midStart + 256; i++) {
-        midSqi.push(this.acquiredSamples[i]);
-      }
-      const midEval = midSqi.evaluate(this.config.sampleRateHz);
-      if (midEval.sqi > sqiEval.sqi) {
-        sqiEval = midEval;
+    if (this.acquiredSamples.length >= 256) {
+      // Scan overlapping 8.5s windows across the capture so localized end-of-scan blinks/motion
+      // never overwrite a clean mid-scan cardiac lock with inaccurate tail spectra.
+      const windowSqi = new SignalQualityIndex();
+      const maxOffset = this.acquiredSamples.length - 256;
+      const step = Math.max(32, Math.floor(maxOffset / 4));
+      for (let start = 0; start <= maxOffset; start += step) {
+        windowSqi.reset();
+        for (let i = start; i < start + 256; i++) {
+          windowSqi.push(this.acquiredSamples[i]);
+        }
+        const winEval = windowSqi.evaluate(this.config.sampleRateHz);
+        if (winEval.sqi > sqiEval.sqi) {
+          sqiEval = winEval;
+        }
       }
     }
 
@@ -740,6 +753,19 @@ export class TriageCoordinator {
     let finalBpm = this.sqiEngine.isBufferFull()
       ? fuseHeartRateEstimates(peakBpm, fftBpm, sqiEval.sqi, ibiStats)
       : (peakBpm >= 30.0 && peakBpm <= 240.0 ? peakBpm : 0.0);
+
+    // Protect clean mid-scan consensus if trailing noise distorted end-of-scan fusion under moderate SQI
+    if (this.acquiredLiveBpms.length >= 4 && finalSqi < 0.62) {
+      const sortedLive = [...this.acquiredLiveBpms].sort((a, b) => a - b);
+      const midIdx = Math.floor(sortedLive.length / 2);
+      const liveConsensusBpm =
+        sortedLive.length % 2 === 0
+          ? 0.5 * (sortedLive[midIdx - 1] + sortedLive[midIdx])
+          : sortedLive[midIdx];
+      if (liveConsensusBpm >= 38.0 && Math.abs(finalBpm - liveConsensusBpm) > 12.0) {
+        finalBpm = liveConsensusBpm;
+      }
+    }
 
     // Never emit synthetic/noisy cardiac or respiratory vitals when acquisition is invalid or too short
     const isSignalInvalid =
