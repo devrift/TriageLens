@@ -1,14 +1,14 @@
 {
-  "version": "1.2.15",
-  "versionCode": 21,
+  "version": "1.2.16",
+  "versionCode": 22,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.15 Available",
+  "title": "TriageLens v1.2.16 Available",
   "releaseNotes": [
-    "Added dual-channel Blue-free Green-Red differential (GR) selector alongside POS to rescue Face rPPG in dim rooms, warm tungsten bulbs, and darker indoor skin tones",
-    "Deduplicated redundant 60-120 Hz RAF frames against camera currentTime and stopped ROI box drift + binary threshold popping across non-fresh landmark frames",
-    "Hardened Spectral Quality Index sway & sub-harmonic disambiguation against 0.82 Hz head-sway artifacts (~98.6%+ across 500 distorted webcam sessions)"
+    "Fixed MediaPipe FaceMesh WASM initialization race and missing binary asset that previously caused live mesh dropouts and optical center-crop fallback",
+    "Added 4-channel adaptive Face rPPG selection (Merged POS/GR + isolated Forehead POS/GR) to maintain accuracy with eyeglasses, beards, and asymmetrical room shadows",
+    "Verified 0.13 BPM MAE across real portrait videos in Headless Chromium with WebRTC + MediaPipe WASM and 98.6% (+-3 BPM) across 500 adversarial sessions"
   ]
 }

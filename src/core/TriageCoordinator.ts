@@ -67,8 +67,9 @@ export class TriageCoordinator {
   private faceEngine: FaceMeshEngine | null = null;
   private fingerEngine: FingerEngine | null = null;
 
-  // DSP pipeline components (primary POS + parallel blue-free GR channel for dim/dark skin)
+  // DSP pipeline components (Multi-ROI POS + Blue-free GR + Forehead-isolated POS/GR backups)
   private rgbResampler: UniformRgbResampler;
+  private fhRgbResampler: UniformRgbResampler;
   private posEngine: PlaneOrthogonalToSkin;
   private biquadCascade: BiquadCascade;
   private peakDetector: PeakDetector;
@@ -77,6 +78,14 @@ export class TriageCoordinator {
   private grBiquadCascade: BiquadCascade;
   private grPeakDetector: PeakDetector;
   private grSqiEngine: SignalQualityIndex;
+  private fhPosEngine: PlaneOrthogonalToSkin;
+  private fhBiquadCascade: BiquadCascade;
+  private fhPeakDetector: PeakDetector;
+  private fhSqiEngine: SignalQualityIndex;
+  private fhGrEngine: GreenRedDiff;
+  private fhGrBiquadCascade: BiquadCascade;
+  private fhGrPeakDetector: PeakDetector;
+  private fhGrSqiEngine: SignalQualityIndex;
 
   // Animation frame loop & timings
   private animFrameId: number | null = null;
@@ -96,11 +105,18 @@ export class TriageCoordinator {
   private readonly acquiredLiveBpms: number[] = [];
   private readonly acquiredGrSamples: number[] = [];
   private readonly acquiredGrLiveBpms: number[] = [];
+  private readonly acquiredFhPosSamples: number[] = [];
+  private readonly acquiredFhPosLiveBpms: number[] = [];
+  private readonly acquiredFhGrSamples: number[] = [];
+  private readonly acquiredFhGrLiveBpms: number[] = [];
   private readonly asymmetryScores: number[] = [];
   private hasDetectedFaceLandmarks: boolean = false;
   private latestRawSample: number = 0;
   private latestFilteredSample: number = 0;
   private latestGrFilteredSample: number = 0;
+  private latestFhPosFilteredSample: number = 0;
+  private latestFhGrFilteredSample: number = 0;
+  private activeFaceChannelId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr' = 'pos';
   private hasAttemptedWhiteoutReduce: boolean = false;
   private hasDisabledTorchForWhiteout: boolean = false;
   private hasLockedCameraAe: boolean = false;
@@ -126,6 +142,18 @@ export class TriageCoordinator {
     peakFreqHz: 0.0,
     flickerDetected: false,
   };
+  private cachedFhPosSqiEval: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } = {
+    sqi: 0.0,
+    snrDb: -99.0,
+    peakFreqHz: 0.0,
+    flickerDetected: false,
+  };
+  private cachedFhGrSqiEval: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } = {
+    sqi: 0.0,
+    snrDb: -99.0,
+    peakFreqHz: 0.0,
+    flickerDetected: false,
+  };
   private lastLightingCondition: LightingCondition = 'OPTIMAL';
   private lastLightingHint: string = 'Lighting even & well-exposed';
   private autoLowLightBoost: boolean = true;
@@ -145,6 +173,7 @@ export class TriageCoordinator {
 
     this.cameraManager = new CameraStreamManager();
     this.rgbResampler = new UniformRgbResampler(this.config.sampleRateHz);
+    this.fhRgbResampler = new UniformRgbResampler(this.config.sampleRateHz);
     this.posEngine = new PlaneOrthogonalToSkin();
     this.biquadCascade = BiquadFilter.createButterworthBandpass30Hz();
     this.peakDetector = new PeakDetector();
@@ -153,6 +182,14 @@ export class TriageCoordinator {
     this.grBiquadCascade = BiquadFilter.createButterworthBandpass30Hz();
     this.grPeakDetector = new PeakDetector();
     this.grSqiEngine = new SignalQualityIndex();
+    this.fhPosEngine = new PlaneOrthogonalToSkin();
+    this.fhBiquadCascade = BiquadFilter.createButterworthBandpass30Hz();
+    this.fhPeakDetector = new PeakDetector();
+    this.fhSqiEngine = new SignalQualityIndex();
+    this.fhGrEngine = new GreenRedDiff();
+    this.fhGrBiquadCascade = BiquadFilter.createButterworthBandpass30Hz();
+    this.fhGrPeakDetector = new PeakDetector();
+    this.fhGrSqiEngine = new SignalQualityIndex();
 
     if (callbacks) {
       this.onStateChange = callbacks.onStateChange ?? null;
@@ -284,6 +321,7 @@ export class TriageCoordinator {
 
   private resetDsp(): void {
     this.rgbResampler.reset();
+    this.fhRgbResampler.reset();
     this.posEngine.reset();
     this.biquadCascade.reset();
     this.peakDetector.reset();
@@ -292,17 +330,32 @@ export class TriageCoordinator {
     this.grBiquadCascade.reset();
     this.grPeakDetector.reset();
     this.grSqiEngine.reset();
+    this.fhPosEngine.reset();
+    this.fhBiquadCascade.reset();
+    this.fhPeakDetector.reset();
+    this.fhSqiEngine.reset();
+    this.fhGrEngine.reset();
+    this.fhGrBiquadCascade.reset();
+    this.fhGrPeakDetector.reset();
+    this.fhGrSqiEngine.reset();
     this.fingerEngine?.reset?.();
     this.acquiredSamples.length = 0;
     this.acquiredRawSamples.length = 0;
     this.acquiredLiveBpms.length = 0;
     this.acquiredGrSamples.length = 0;
     this.acquiredGrLiveBpms.length = 0;
+    this.acquiredFhPosSamples.length = 0;
+    this.acquiredFhPosLiveBpms.length = 0;
+    this.acquiredFhGrSamples.length = 0;
+    this.acquiredFhGrLiveBpms.length = 0;
     this.asymmetryScores.length = 0;
     this.hasDetectedFaceLandmarks = false;
     this.latestRawSample = 0;
     this.latestFilteredSample = 0;
     this.latestGrFilteredSample = 0;
+    this.latestFhPosFilteredSample = 0;
+    this.latestFhGrFilteredSample = 0;
+    this.activeFaceChannelId = 'pos';
     this.lastQualityFailureTimestamp = 0;
     this.lastLiveTelemetryEmitTime = 0;
     this.hasAttemptedWhiteoutReduce = false;
@@ -320,6 +373,8 @@ export class TriageCoordinator {
     this.lastNewVideoFrameWallTime = 0;
     this.cachedSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
     this.cachedGrSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
+    this.cachedFhPosSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
+    this.cachedFhGrSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
     this.lastLightingCondition = 'OPTIMAL';
     this.lastLightingHint = 'Lighting even & well-exposed';
   }
@@ -370,6 +425,11 @@ export class TriageCoordinator {
     let signalR = 0;
     let signalG = 0;
     let signalB = 0;
+    let foreheadR = 0;
+    let foreheadG = 0;
+    let foreheadB = 0;
+    let hasForeheadSubRoi = false;
+    let sampleTimestamp = now;
     let isTrackingOrPlacementValid = false;
     let strokeAsymmetry = 0.0;
     let frameHasLandmarks = false;
@@ -404,6 +464,17 @@ export class TriageCoordinator {
             signalR = rawRgb[0];
             signalG = rawRgb[1];
             signalB = rawRgb[2];
+            if (faceResult.foreheadOnlyRgb) {
+              foreheadR = faceResult.foreheadOnlyRgb[0];
+              foreheadG = faceResult.foreheadOnlyRgb[1];
+              foreheadB = faceResult.foreheadOnlyRgb[2];
+              hasForeheadSubRoi = foreheadR > 0 || foreheadG > 0 || foreheadB > 0;
+            }
+            if (typeof faceResult.capturedAtMs === 'number' && Number.isFinite(faceResult.capturedAtMs)) {
+              sampleTimestamp = faceResult.capturedAtMs;
+            } else {
+              sampleTimestamp = typeof performance !== 'undefined' ? performance.now() : now;
+            }
             strokeAsymmetry = faceResult.asymmetryDelta;
             isTrackingOrPlacementValid = true;
             frameHasLandmarks = Boolean(faceResult.hasLandmarks);
@@ -504,12 +575,18 @@ export class TriageCoordinator {
         }
 
         // Phase-synchronized resampling of unscaled optical R/G/B stream onto uniform 30 Hz grid
-        this.rgbResampler.push(now, signalR, signalG, signalB, (uTs, uR, uG, uB) => {
+        // using exact pixel capture timestamp (eliminates WASM dispatch latency jitter).
+        this.rgbResampler.push(sampleTimestamp, signalR, signalG, signalB, (uTs, uR, uG, uB) => {
           this.processUniformSample(uTs, uR, uG, uB);
         });
+        if (this.mode === 'face' && hasForeheadSubRoi) {
+          this.fhRgbResampler.push(sampleTimestamp, foreheadR, foreheadG, foreheadB, (uTs, uR, uG, uB) => {
+            this.processForeheadUniformSample(uTs, uR, uG, uB);
+          });
+        }
       }
 
-      // Evaluate SQI when buffer is populated (cache across redundant frames)
+      // Evaluate SQI across parallel channels when buffer is populated
       const isBufferFull = this.sqiEngine.isBufferFull();
       if (isBufferFull && this.sqiBufferFullSince === 0) {
         this.sqiBufferFullSince = now;
@@ -521,15 +598,16 @@ export class TriageCoordinator {
         this.cachedSqiEval = this.sqiEngine.evaluate(this.config.sampleRateHz);
         if (this.mode === 'face') {
           this.cachedGrSqiEval = this.grSqiEngine.evaluate(this.config.sampleRateHz);
+          if (this.fhSqiEngine.isBufferFull()) {
+            this.cachedFhPosSqiEval = this.fhSqiEngine.evaluate(this.config.sampleRateHz);
+            this.cachedFhGrSqiEval = this.fhGrSqiEngine.evaluate(this.config.sampleRateHz);
+          }
         }
         this.lastEvaluatedSampleCount = this.uniformSampleCount;
         this.lastSqiEvalTime = now;
       }
-      const useGrChannel =
-        this.mode === 'face' &&
-        this.grSqiEngine.isBufferFull() &&
-        this.cachedGrSqiEval.sqi > this.cachedSqiEval.sqi + 0.03;
-      const sqiResult = useGrChannel ? this.cachedGrSqiEval : this.cachedSqiEval;
+      const { channelId: bestChanId, sqiResult } = this.selectActiveLiveChannel();
+      this.activeFaceChannelId = bestChanId;
 
       // Guard ~6-7s FFT transition and hardware EV/torch settling against false POOR_SNR aborts
       const liveAbortSqiFloor = Math.min(this.config.sqiThreshold, 0.15);
@@ -537,9 +615,7 @@ export class TriageCoordinator {
         this.sqiBufferFullSince > 0 &&
         now - this.sqiBufferFullSince >= 1500 &&
         now - this.lastHardwareAdjustTime >= 2000;
-      const bestLiveSqi =
-        this.mode === 'face' ? Math.max(this.cachedSqiEval.sqi, this.cachedGrSqiEval.sqi) : this.cachedSqiEval.sqi;
-      const spectralNoiseHigh = isBufferFull && sqiSettled && bestLiveSqi < liveAbortSqiFloor;
+      const spectralNoiseHigh = isBufferFull && sqiSettled && sqiResult.sqi < liveAbortSqiFloor;
 
       let failureReason: import('../types/triage').FailureReason | undefined = undefined;
       if (fingerContactLost) {
@@ -610,16 +686,22 @@ export class TriageCoordinator {
         if (!isAcceptable) {
           // Hold calibration countdown until valid face/finger lock is achieved
           this.stateStartTime = now;
-        } else if (now - this.stateStartTime >= this.config.calibrationDurationMs) {
-          // Burn-in period (default 2s) completed with valid optical lock:
-          // clear any calibration filter-settle IBIs while preserving warm filter/POS state
-          this.peakDetector.resetIbiHistory();
-          this.grPeakDetector.resetIbiHistory();
-          if (this.mode === 'face' && !this.hasLockedCameraAe) {
+        } else {
+          // Lock white balance early during calibration so any camera HAL transient settles BEFORE ACQUIRING starts
+          if (this.mode === 'face' && !this.hasLockedCameraAe && now - this.stateStartTime >= 500) {
             this.hasLockedCameraAe = true;
+            this.lastHardwareAdjustTime = now;
             this.cameraManager.stabilizeCameraExposureAndWb().catch(() => {});
           }
-          this.transitionTo('ACQUIRING');
+          if (now - this.stateStartTime >= this.config.calibrationDurationMs) {
+            // Burn-in period (default 2s) completed with valid optical lock:
+            // clear calibration filter-settle IBIs while preserving warm filter/POS state
+            this.peakDetector.resetIbiHistory();
+            this.grPeakDetector.resetIbiHistory();
+            this.fhPeakDetector.resetIbiHistory();
+            this.fhGrPeakDetector.resetIbiHistory();
+            this.transitionTo('ACQUIRING');
+          }
         }
       } else if (this.state === 'ACQUIRING') {
         if (now - this.stateStartTime >= this.config.scanDurationMs) {
@@ -637,7 +719,7 @@ export class TriageCoordinator {
         now - this.lastLiveTelemetryEmitTime >= 300
       ) {
         this.lastLiveTelemetryEmitTime = now;
-        this.emitLiveTelemetrySnapshot(rawLuma, sqiResult, useGrChannel);
+        this.emitLiveTelemetrySnapshot(rawLuma, sqiResult);
       }
     } catch (err: any) {
       this.transitionTo('FAILED');
@@ -669,13 +751,53 @@ export class TriageCoordinator {
     };
   }
 
+  private selectActiveLiveChannel(): {
+    channelId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr';
+    sqiResult: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean };
+  } {
+    if (this.mode !== 'face') {
+      return { channelId: 'pos', sqiResult: this.cachedSqiEval };
+    }
+    let bestId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr' = 'pos';
+    let bestEval = this.cachedSqiEval;
+
+    if (this.grSqiEngine.isBufferFull() && this.cachedGrSqiEval.sqi > bestEval.sqi + 0.03) {
+      bestId = 'gr';
+      bestEval = this.cachedGrSqiEval;
+    }
+    if (this.fhSqiEngine.isBufferFull() && this.cachedFhPosSqiEval.sqi > bestEval.sqi + 0.04) {
+      bestId = 'fh-pos';
+      bestEval = this.cachedFhPosSqiEval;
+    }
+    if (this.fhGrSqiEngine.isBufferFull() && this.cachedFhGrSqiEval.sqi > bestEval.sqi + 0.04) {
+      bestId = 'fh-gr';
+      bestEval = this.cachedFhGrSqiEval;
+    }
+    return { channelId: bestId, sqiResult: bestEval };
+  }
+
+  private getChannelEngines(channelId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr'): {
+    peak: PeakDetector;
+    sqi: SignalQualityIndex;
+    latestFiltered: number;
+  } {
+    switch (channelId) {
+      case 'gr':
+        return { peak: this.grPeakDetector, sqi: this.grSqiEngine, latestFiltered: this.latestGrFilteredSample };
+      case 'fh-pos':
+        return { peak: this.fhPeakDetector, sqi: this.fhSqiEngine, latestFiltered: this.latestFhPosFilteredSample };
+      case 'fh-gr':
+        return { peak: this.fhGrPeakDetector, sqi: this.fhGrSqiEngine, latestFiltered: this.latestFhGrFilteredSample };
+      default:
+        return { peak: this.peakDetector, sqi: this.sqiEngine, latestFiltered: this.latestFilteredSample };
+    }
+  }
+
   private emitLiveTelemetrySnapshot(
     rawLuma: number,
-    sqiEval: { sqi: number; snrDb: number; peakFreqHz: number },
-    useGrChannel: boolean = false
+    sqiEval: { sqi: number; snrDb: number; peakFreqHz: number }
   ): void {
-    const activeDetector = useGrChannel ? this.grPeakDetector : this.peakDetector;
-    const activeSqiEngine = useGrChannel ? this.grSqiEngine : this.sqiEngine;
+    const { peak: activeDetector, sqi: activeSqiEngine } = this.getChannelEngines(this.activeFaceChannelId);
     const peakBpm = activeDetector.getCurrentBpm();
     const fftBpm = sqiEval.peakFreqHz * 60.0;
     const ibiStats = activeDetector.getIbiStats();
@@ -686,7 +808,12 @@ export class TriageCoordinator {
       if (fused > 0) {
         liveBpm = Math.round(fused * 10) / 10;
       }
-    } else if (peakBpm >= 35.0 && peakBpm <= 220.0) {
+    } else if (
+      peakBpm >= 35.0 &&
+      peakBpm <= 220.0 &&
+      ibiStats.count >= 4 &&
+      ibiStats.coefficientOfVariation <= 0.14
+    ) {
       liveBpm = Math.round(peakBpm * 10) / 10;
     }
 
@@ -730,6 +857,54 @@ export class TriageCoordinator {
     });
   }
 
+  private pushSubChannelSample(
+    timestamp: number,
+    rawPulse: number,
+    biquad: BiquadCascade,
+    sqi: SignalQualityIndex,
+    peakDetector: PeakDetector,
+    acquired: number[],
+    liveBpms: number[]
+  ): number {
+    const filtered = biquad.process(rawPulse);
+    sqi.push(filtered);
+    const detected = peakDetector.process(timestamp, filtered);
+    if (this.state === 'ACQUIRING') {
+      acquired.push(filtered);
+      if (detected && detected.bpm >= 38.0 && detected.bpm <= 210.0) {
+        const stats = peakDetector.getIbiStats();
+        if (stats.count >= 4 && stats.coefficientOfVariation <= 0.16) {
+          liveBpms.push(detected.bpm);
+        }
+      }
+    }
+    return filtered;
+  }
+
+  private processForeheadUniformSample(timestamp: number, r: number, g: number, b: number): void {
+    const fhPosPulse = this.fhPosEngine.process(r, g, b);
+    this.latestFhPosFilteredSample = this.pushSubChannelSample(
+      timestamp,
+      fhPosPulse,
+      this.fhBiquadCascade,
+      this.fhSqiEngine,
+      this.fhPeakDetector,
+      this.acquiredFhPosSamples,
+      this.acquiredFhPosLiveBpms
+    );
+
+    const fhGrPulse = this.fhGrEngine.process(r, g);
+    this.latestFhGrFilteredSample = this.pushSubChannelSample(
+      timestamp,
+      fhGrPulse,
+      this.fhGrBiquadCascade,
+      this.fhGrSqiEngine,
+      this.fhGrPeakDetector,
+      this.acquiredFhGrSamples,
+      this.acquiredFhGrLiveBpms
+    );
+  }
+
   /**
    * Process a single uniform 30.0 Hz RGB sample through the DSP chain.
    */
@@ -753,45 +928,36 @@ export class TriageCoordinator {
 
     this.uniformSampleCount++;
     this.latestRawSample = pulse;
-    const filtered = this.biquadCascade.process(pulse);
+    const filtered = this.pushSubChannelSample(
+      timestamp,
+      pulse,
+      this.biquadCascade,
+      this.sqiEngine,
+      this.peakDetector,
+      this.acquiredSamples,
+      this.acquiredLiveBpms
+    );
     this.latestFilteredSample = filtered;
-    this.sqiEngine.push(filtered);
-    const detectedPeak = this.peakDetector.process(timestamp, filtered);
 
-    let grFiltered = 0.0;
     if (this.mode === 'face') {
-      grFiltered = this.grBiquadCascade.process(grPulse);
-      this.latestGrFilteredSample = grFiltered;
-      this.grSqiEngine.push(grFiltered);
-      const grPeak = this.grPeakDetector.process(timestamp, grFiltered);
-      if (this.state === 'ACQUIRING') {
-        this.acquiredGrSamples.push(grFiltered);
-        if (grPeak && grPeak.bpm >= 38.0 && grPeak.bpm <= 210.0) {
-          const grStats = this.grPeakDetector.getIbiStats();
-          if (grStats.count >= 4 && grStats.coefficientOfVariation <= 0.16) {
-            this.acquiredGrLiveBpms.push(grPeak.bpm);
-          }
-        }
-      }
+      this.latestGrFilteredSample = this.pushSubChannelSample(
+        timestamp,
+        grPulse,
+        this.grBiquadCascade,
+        this.grSqiEngine,
+        this.grPeakDetector,
+        this.acquiredGrSamples,
+        this.acquiredGrLiveBpms
+      );
     }
 
     if (this.state === 'ACQUIRING') {
-      this.acquiredSamples.push(filtered);
       this.acquiredRawSamples.push(this.mode === 'face' ? grPulse : pulse);
-      if (detectedPeak && detectedPeak.bpm >= 38.0 && detectedPeak.bpm <= 210.0) {
-        const stats = this.peakDetector.getIbiStats();
-        if (stats.count >= 4 && stats.coefficientOfVariation <= 0.16) {
-          this.acquiredLiveBpms.push(detectedPeak.bpm);
-        }
-      }
     }
 
-    const displaySample =
-      this.mode === 'face' &&
-      this.grSqiEngine.isBufferFull() &&
-      this.cachedGrSqiEval.sqi > this.cachedSqiEval.sqi + 0.03
-        ? grFiltered
-        : filtered;
+    const displaySample = this.mode === 'face'
+      ? this.getChannelEngines(this.activeFaceChannelId).latestFiltered
+      : filtered;
     this.onWaveformSample?.(displaySample, timestamp);
   }
 
@@ -881,18 +1047,24 @@ export class TriageCoordinator {
       this.acquiredLiveBpms
     );
 
-    if (this.mode === 'face' && this.acquiredGrSamples.length >= 90) {
-      const grCandidate = this.evaluateChannelCapture(
-        this.acquiredGrSamples,
-        this.grSqiEngine,
-        this.grPeakDetector,
-        this.acquiredGrLiveBpms
-      );
-      const grIsCleaner =
-        grCandidate.finalBpm > 0 &&
-        (best.finalBpm <= 0 || grCandidate.finalSqi > best.finalSqi + 0.03);
-      if (grIsCleaner) {
-        best = grCandidate;
+    if (this.mode === 'face') {
+      const backups: Array<{
+        margin: number;
+        samples: number[];
+        sqi: SignalQualityIndex;
+        peak: PeakDetector;
+        live: number[];
+      }> = [
+        { margin: 0.03, samples: this.acquiredGrSamples, sqi: this.grSqiEngine, peak: this.grPeakDetector, live: this.acquiredGrLiveBpms },
+        { margin: 0.04, samples: this.acquiredFhPosSamples, sqi: this.fhSqiEngine, peak: this.fhPeakDetector, live: this.acquiredFhPosLiveBpms },
+        { margin: 0.04, samples: this.acquiredFhGrSamples, sqi: this.fhGrSqiEngine, peak: this.fhGrPeakDetector, live: this.acquiredFhGrLiveBpms },
+      ];
+      for (const b of backups) {
+        if (b.samples.length < 90) continue;
+        const cand = this.evaluateChannelCapture(b.samples, b.sqi, b.peak, b.live);
+        if (cand.finalBpm > 0 && (best.finalBpm <= 0 || cand.finalSqi > best.finalSqi + b.margin)) {
+          best = cand;
+        }
       }
     }
 
@@ -931,8 +1103,8 @@ export class TriageCoordinator {
         )
       : { crestTimeMs: undefined, vascularTone: 'N/A' as const, coherenceScore: undefined };
 
-    const activeFiltered = best.samples === this.acquiredGrSamples
-      ? this.latestGrFilteredSample
+    const activeFiltered = best.samples.length > 0
+      ? best.samples[best.samples.length - 1]
       : this.latestFilteredSample;
 
     const telemetry: VitalsTelemetry = {

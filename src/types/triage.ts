@@ -137,6 +137,10 @@ export interface FaceTrackingResult {
   foreheadRgb: [number, number, number];
   /** Unscaled raw optical RGB before any low-light exposure boost (prevents gain drift in POS rPPG). */
   rawForeheadRgb?: [number, number, number];
+  /** Pure forehead-only unscaled RGB (isolated backup channel immune to glasses/beards/cheek shadows). */
+  foreheadOnlyRgb?: [number, number, number];
+  /** Exact monotonic timestamp (ms) when pixels were sampled from the video frame. */
+  capturedAtMs?: number;
   luma: number;
   rawLuma?: number;
   lowLightBoostActive?: boolean;

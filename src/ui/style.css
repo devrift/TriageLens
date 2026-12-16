@@ -1683,9 +1683,10 @@ button.liquid-glass-card:active,
   border-color: rgba(255, 255, 255, 0.44);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    0 0 32px rgba(130, 210, 255, 0.22),
+    0 0 28px rgba(130, 210, 255, 0.2),
     0 12px 32px rgba(0, 0, 0, 0.65);
-  animation: pill-scan-aura 2.8s ease-in-out infinite;
+  /* Steady luminance during acquisition so screen light never shines a periodic wave onto the user's face */
+  animation: none;
 }
 
 @keyframes pill-scan-aura {

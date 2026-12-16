@@ -79,6 +79,8 @@ export class FaceMeshEngine {
 
   private isInitialized: boolean = false;
   private isInitializing: boolean = false;
+  private isWasmInitialized: boolean = false;
+  private initPromise: Promise<void> | null = null;
   private isFaceMeshBusy: boolean = false;
   private faceMeshInFlight: Promise<void> | null = null;
   private faceMeshInFlightStartedAt: number = 0;
@@ -102,6 +104,8 @@ export class FaceMeshEngine {
   // Optical environment diagnostics (detected from 16x16 scene probe + bilateral cheek illumination)
   private lastSceneMaxLuma: number = -1;
   private lastCheekShadowImbalance: number = 0;
+  private readonly lastForeheadOnlyRgb: [number, number, number] = [0, 0, 0];
+  private hasLastForeheadOnlyRgb: boolean = false;
   private lastMediaPipeDispatchAt: number = 0;
   private lastMediaPipeLatencyMs: number = 0;
   private hasPendingBackgroundResults: boolean = false;
@@ -241,9 +245,20 @@ export class FaceMeshEngine {
     const contrastSpan = maxLuma - minLuma;
     this.lastSceneMaxLuma = maxLuma;
 
-    // Never CPU-stretch pitch-black (< 15) or normal indoor/daylight rooms (>= 45)
+    // Avoid CPU getImageData/putImageData stretch on normal lighting (>= 45),
+    // but always downscale >=360px frames to 320px so MediaPipe WASM runs ~4x faster on mobile.
     if (avgLuma < 15 || (avgLuma >= 45 && contrastSpan >= 30)) {
-      return videoEl;
+      if (videoWidth <= 360) {
+        return videoEl;
+      }
+      const dw = 320;
+      const dh = Math.max(1, Math.round((videoHeight / videoWidth) * dw));
+      if (this.enhancedCanvas.width !== dw || this.enhancedCanvas.height !== dh) {
+        this.enhancedCanvas.width = dw;
+        this.enhancedCanvas.height = dh;
+      }
+      this.enhancedCtx.drawImage(videoEl, 0, 0, dw, dh);
+      return this.enhancedCanvas;
     }
 
     const w = Math.min(videoWidth, 320);
@@ -322,14 +337,23 @@ export class FaceMeshEngine {
         this.isInitialized = true;
         try {
           const maybePromise = (this.faceMesh as any)?.initialize?.();
-          if (maybePromise && typeof maybePromise.catch === 'function') {
-            maybePromise.catch(() => {
-              if (!this.hasSucceededOnce) {
-                this.isMediaPipeDisabled = true;
-              }
-            });
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            this.initPromise = Promise.resolve(maybePromise)
+              .then(() => {
+                this.isWasmInitialized = true;
+              })
+              .catch(() => {
+                this.initPromise = null;
+                if (!this.hasSucceededOnce) {
+                  this.isMediaPipeDisabled = true;
+                }
+              });
+          } else {
+            this.isWasmInitialized = true;
           }
-        } catch {}
+        } catch {
+          this.isWasmInitialized = true;
+        }
       } else {
         this.isMediaPipeDisabled = true;
       }
@@ -405,10 +429,18 @@ export class FaceMeshEngine {
     let landmarks: NormalizedLandmark[] | null = null;
     let mediaPipeResponded = false;
 
-    // 2. Try MediaPipe FaceMesh detection without ever running concurrent WASM send() calls
-    if (this.faceMesh && this.isInitialized && !this.isFaceMeshBusy && !this.isMediaPipeDisabled) {
+    // 2. Wait for single MediaPipe initialize() before dispatching send(), preventing concurrent double-load ErrnoError
+    if (
+      this.faceMesh &&
+      this.isInitialized &&
+      !this.isFaceMeshBusy &&
+      !this.isMediaPipeDisabled &&
+      (!this.initPromise || this.isWasmInitialized)
+    ) {
       if (this.faceMeshInFlight) {
-        const hangLimitMs = this.hasSucceededOnce ? 1000 : 2500;
+        // Allow generous 8s cold-start for Emscripten .wasm + 4MB .data download & WebGL shader compile;
+        // once inference has succeeded at least once, guard against >1000ms hung frames cleanly.
+        const hangLimitMs = this.hasSucceededOnce ? 1000 : 8000;
         if (now - this.faceMeshInFlightStartedAt > hangLimitMs) {
           // Hung WASM/WebGL send(): disable MediaPipe cleanly and fall back to optical tracking
           this.faceMeshInFlight = null;
@@ -419,8 +451,8 @@ export class FaceMeshEngine {
       if (!this.faceMeshInFlight && !this.isMediaPipeDisabled) {
         const shouldDispatchMediaPipe =
           !this.lastValidLandmarks ||
-          this.lastMediaPipeLatencyMs < 18 ||
-          now - this.lastMediaPipeDispatchAt >= 80;
+          this.lastMediaPipeLatencyMs < 15 ||
+          now - this.lastMediaPipeDispatchAt >= 55;
         if (shouldDispatchMediaPipe) {
           this.isFaceMeshBusy = true;
           this.lastMediaPipeDispatchAt = now;
@@ -452,28 +484,36 @@ export class FaceMeshEngine {
               return await resultsPromise;
             })();
 
-            // Keep RGB sampling locked at ~30 FPS once face landmarks are acquired instead of blocking on WASM latency
+            // Once landmarks are locked, never block 30 FPS foreground RGB sampling behind slow WASM latency:
+            // yield immediately (4 ms only for ultra-fast GPU/test mocks) and harvest results next frame cleanly.
             const isLockedStream = Boolean(this.lastValidLandmarks && this.hasSucceededOnce);
-            const timeoutMs = isLockedStream ? 18 : (this.hasSucceededOnce ? 350 : 1500);
-            const results = await Promise.race([
-              sendAction,
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-            ]);
+            const timeoutMs = isLockedStream
+              ? (this.lastMediaPipeLatencyMs < 12 ? 8 : 0)
+              : (this.hasSucceededOnce ? 350 : 1800);
+            const results =
+              timeoutMs === 0
+                ? null
+                : await Promise.race([
+                    sendAction,
+                    new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+                  ]);
 
             if (results) {
               mediaPipeResponded = true;
               this.consecutiveFailures = 0;
+              this.hasPendingBackgroundResults = false;
               if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
                 landmarks = results.multiFaceLandmarks[0];
               }
-            } else if (!isLockedStream) {
-              this.consecutiveFailures++;
-              if ((sendErrored && this.consecutiveFailures >= 3) || this.consecutiveFailures >= 6) {
-                this.isMediaPipeDisabled = true;
-              }
             } else if (sendErrored) {
               this.consecutiveFailures++;
-              if (this.consecutiveFailures >= 3) {
+              if (this.consecutiveFailures >= 4) {
+                this.isMediaPipeDisabled = true;
+              }
+            } else if (!isLockedStream && timeoutMs > 0) {
+              // Cold-start WASM download/compile can span multiple frames; only disable after >10s stuck timeouts
+              this.consecutiveFailures++;
+              if (this.consecutiveFailures >= 8) {
                 this.isMediaPipeDisabled = true;
               }
             }
@@ -504,7 +544,7 @@ export class FaceMeshEngine {
     if (isFreshLandmarks) {
       this.missedLandmarkFrames = 0;
       this.consecutiveNoLandmarks = 0;
-    } else if (this.lastValidLandmarks && (this.faceMeshInFlight || this.missedLandmarkFrames < 20)) {
+    } else if (this.lastValidLandmarks && (this.faceMeshInFlight || this.missedLandmarkFrames < 28)) {
       // Keep steady tracking seamlessly while background WASM runs or during brief blinks
       landmarks = this.lastValidLandmarks;
       if (!this.faceMeshInFlight) {
@@ -542,7 +582,11 @@ export class FaceMeshEngine {
           this.lastValidLandmarks = landmarks;
         }
         const rawRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight, isFreshLandmarks);
+        const capturedAtMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const rawLuma = 0.299 * rawRgb[0] + 0.587 * rawRgb[1] + 0.114 * rawRgb[2];
+        const fhRgb: [number, number, number] | undefined = this.hasLastForeheadOnlyRgb
+          ? [this.lastForeheadOnlyRgb[0], this.lastForeheadOnlyRgb[1], this.lastForeheadOnlyRgb[2]]
+          : undefined;
 
         const { effectiveRgb, effectiveLuma, boostActive } = this.applyHeadroomSafeChannelGain(
           rawRgb[0],
@@ -560,6 +604,8 @@ export class FaceMeshEngine {
         return {
           foreheadRgb: effectiveRgb,
           rawForeheadRgb: [rawRgb[0], rawRgb[1], rawRgb[2]],
+          foreheadOnlyRgb: fhRgb,
+          capturedAtMs,
           luma: effectiveLuma,
           rawLuma,
           lowLightBoostActive: boostActive,
@@ -777,7 +823,7 @@ export class FaceMeshEngine {
         hint: 'Backlight detected — avoid bright windows behind you',
       };
     }
-    if (this.lastCheekShadowImbalance > 0.30) {
+    if (this.lastCheekShadowImbalance > 0.34) {
       return {
         condition: 'UNEVEN_SHADOW',
         hint: 'Uneven side shadow — face light source straight-on',
@@ -917,13 +963,19 @@ export class FaceMeshEngine {
       videoWidth,
       videoHeight,
       0.10,
-      0.12,
+      0.16,
       this.smoothForeheadBox,
       updateSmoothBox
     );
     if (!foreheadRgb) {
+      this.hasLastForeheadOnlyRgb = false;
       return [0, 0, 0];
     }
+
+    this.lastForeheadOnlyRgb[0] = foreheadRgb[0];
+    this.lastForeheadOnlyRgb[1] = foreheadRgb[1];
+    this.lastForeheadOnlyRgb[2] = foreheadRgb[2];
+    this.hasLastForeheadOnlyRgb = true;
 
     const foreheadLuma = 0.299 * foreheadRgb[0] + 0.587 * foreheadRgb[1] + 0.114 * foreheadRgb[2];
     let weightSum = 0.45;
@@ -938,8 +990,8 @@ export class FaceMeshEngine {
       FaceMeshEngine.LEFT_CHEEK_LANDMARKS,
       videoWidth,
       videoHeight,
-      0.08,
-      0.08,
+      0.10,
+      0.14,
       this.smoothLeftCheekBox,
       updateSmoothBox
     );
@@ -964,8 +1016,8 @@ export class FaceMeshEngine {
       FaceMeshEngine.RIGHT_CHEEK_LANDMARKS,
       videoWidth,
       videoHeight,
-      0.08,
-      0.08,
+      0.10,
+      0.14,
       this.smoothRightCheekBox,
       updateSmoothBox
     );
@@ -1219,6 +1271,8 @@ export class FaceMeshEngine {
     }
     this.isInitialized = false;
     this.isInitializing = false;
+    this.isWasmInitialized = false;
+    this.initPromise = null;
     this.isFaceMeshBusy = false;
     this.faceMeshInFlight = null;
     this.faceMeshInFlightStartedAt = 0;
@@ -1238,6 +1292,7 @@ export class FaceMeshEngine {
     this.smoothRightCheekBox.active = false;
     this.lastSceneMaxLuma = -1;
     this.lastCheekShadowImbalance = 0;
+    this.hasLastForeheadOnlyRgb = false;
     this.lastMediaPipeDispatchAt = 0;
     this.lastMediaPipeLatencyMs = 0;
     this.hasPendingBackgroundResults = false;

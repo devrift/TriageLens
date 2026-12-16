@@ -1208,5 +1208,50 @@ describe('Engine Integration & Subsystem Tests', () => {
 
       coordinator.destroy();
     });
+
+    it('isolates clean Forehead-Only channel when cheeks are corrupted by glasses/beard reflections', () => {
+      const coordinator = new TriageCoordinator({ sampleRateHz: 30, scanDurationMs: 15000 });
+      (coordinator as any).mode = 'face';
+      (coordinator as any).transitionTo('ACQUIRING');
+      const fs = 30.0;
+      const targetBpm = 76.0;
+      const fHr = targetBpm / 60.0;
+
+      for (let i = 0; i < 450; i++) {
+        const ts = (i / fs) * 1000;
+        const t = i / fs;
+        const pulse = Math.sin(2 * Math.PI * fHr * t);
+        // Clean forehead skin at 76 BPM
+        const fhR = 165 + 0.12 * pulse;
+        const fhG = 122 - 0.42 * pulse;
+        const fhB = 98 - 0.18 * pulse;
+        // Corrupted cheeks (glasses/beard reflection oscillating strongly at 1.95 Hz)
+        const noise = 3.2 * Math.sin(2 * Math.PI * 1.95 * t);
+        const mergedR = fhR + noise;
+        const mergedG = fhG + noise * 0.6;
+        const mergedB = fhB + noise * 1.3;
+
+        (coordinator as any).processUniformSample(ts, mergedR, mergedG, mergedB);
+        (coordinator as any).processForeheadUniformSample(ts, fhR, fhG, fhB);
+      }
+
+      const best = (coordinator as any).evaluateChannelCapture(
+        (coordinator as any).acquiredFhPosSamples,
+        (coordinator as any).fhSqiEngine,
+        (coordinator as any).fhPeakDetector,
+        (coordinator as any).acquiredFhPosLiveBpms
+      );
+      expect(best.finalSqi).toBeGreaterThan(0.75);
+      expect(Math.abs(best.finalBpm - targetBpm)).toBeLessThan(2.0);
+
+      let completedTelemetry: any = null;
+      coordinator.onScanComplete = (tel) => { completedTelemetry = tel; };
+      (coordinator as any).finalizeAnalysis();
+      expect(completedTelemetry).not.toBeNull();
+      expect(Math.abs(completedTelemetry.heartRateBpm - targetBpm)).toBeLessThan(2.0);
+      expect(completedTelemetry.sqiScore).toBeGreaterThan(0.75);
+
+      coordinator.destroy();
+    });
   });
 });

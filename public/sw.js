@@ -8,7 +8,7 @@
  *   - Stale-while-revalidate: remaining same-origin static assets
  */
 
-const CACHE_NAME = 'triagelens-core-v3';
+const CACHE_NAME = 'triagelens-core-v4';
 const CORE_PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -19,6 +19,9 @@ const OPTIONAL_PRECACHE_ASSETS = [
   '/mediapipe/face_mesh/face_mesh.binarypb',
   '/mediapipe/face_mesh/face_mesh_solution_packed_assets.data',
   '/mediapipe/face_mesh/face_mesh_solution_packed_assets_loader.js',
+  '/mediapipe/face_mesh/face_mesh_solution_simd_wasm_bin.data',
+  '/mediapipe/face_mesh/face_mesh_solution_simd_wasm_bin.js',
+  '/mediapipe/face_mesh/face_mesh_solution_simd_wasm_bin.wasm',
   '/mediapipe/face_mesh/face_mesh_solution_wasm_bin.js',
   '/mediapipe/face_mesh/face_mesh_solution_wasm_bin.wasm',
 ];
