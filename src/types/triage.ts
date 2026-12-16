@@ -93,6 +93,7 @@ export interface QualityDiagnostic {
   spectralNoiseHigh?: boolean;
   lightingCondition?: LightingCondition;
   lightingHint?: string;
+  trackingHint?: string;
 }
 
 /**
@@ -106,6 +107,7 @@ export interface CoordinatorConfig {
   asymmetryAlertThreshold: number;
   minLumaThreshold: number;
   autoLowLightBoost?: boolean;
+  qualityFailureTimeoutMs?: number;
 }
 
 /**
@@ -145,6 +147,7 @@ export interface FaceTrackingResult {
   hasLandmarks?: boolean;
   lightingCondition?: LightingCondition;
   lightingHint?: string;
+  trackingHint?: string;
 }
 
 /**

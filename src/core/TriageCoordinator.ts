@@ -324,6 +324,7 @@ export class TriageCoordinator {
     let lowLightBoostActive = false;
     let lightGain = 1.0;
     let unboostedLuma = 0;
+    let trackingHint: string | undefined = undefined;
 
     try {
       if (this.mode === 'face') {
@@ -331,6 +332,9 @@ export class TriageCoordinator {
           const faceResult = await this.faceEngine.processFrame(this.attachedVideoEl);
           if (!this.isRunning || this.isDestroyed || sessionId !== this.scanSessionId || !this.attachedVideoEl) {
             return;
+          }
+          if (faceResult?.trackingHint) {
+            trackingHint = faceResult.trackingHint;
           }
           if (faceResult && faceResult.hasLandmarks && faceResult.landmarks) {
             this.onFaceLandmarks?.(faceResult.landmarks);
@@ -424,12 +428,12 @@ export class TriageCoordinator {
           : bt601Luma;
       const rawLuma = unboostedLuma > 0 ? unboostedLuma : effectiveLuma;
 
-      // Closed-loop hardware exposure adjustment in dim or overexposed scenes (stops AE oscillation)
+      // Closed-loop hardware exposure adjustment ONLY when truly too dark (<48) or clipped (>240)
       if (
         this.mode === 'face' &&
         this.autoLowLightBoost &&
         isTrackingOrPlacementValid &&
-        (rawLuma < 88 || rawLuma > 225) &&
+        (rawLuma < 48 || rawLuma > 240) &&
         now - this.lastExposureAdjustTime >= 1100
       ) {
         this.lastExposureAdjustTime = now;
@@ -513,20 +517,22 @@ export class TriageCoordinator {
         spectralNoiseHigh,
         lightingCondition: this.mode === 'face' ? effectiveLightingCondition : undefined,
         lightingHint: this.mode === 'face' ? effectiveLightingHint : undefined,
+        trackingHint: this.mode === 'face' ? trackingHint : undefined,
       };
 
       this.onQualityDiagnostic?.(diagnostic);
 
-      // Quality watchdog: continuous failure > 1500ms
+      // Quality watchdog: continuous failure exceeding configured timeout (default 1500ms, 4000ms in mobile UI)
+      const abortTimeoutMs = this.config.qualityFailureTimeoutMs ?? 1500;
       if (!isAcceptable) {
         if (this.lastQualityFailureTimestamp === 0) {
           this.lastQualityFailureTimestamp = now;
-        } else if (now - this.lastQualityFailureTimestamp > 1500) {
+        } else if (now - this.lastQualityFailureTimestamp > abortTimeoutMs) {
           if (this.state === 'ACQUIRING') {
             // Persistent quality degradation during acquisition triggers failure
             this.transitionTo('FAILED');
             this.stopProcessing();
-            this.onError?.(new Error(`${failureReason ?? 'POOR_SNR'}: Signal quality deteriorated continuously for over 1.5s`));
+            this.onError?.(new Error(`${failureReason ?? 'POOR_SNR'}: Signal quality deteriorated continuously for over ${Math.round(abortTimeoutMs / 100) / 10}s`));
             return;
           }
         }

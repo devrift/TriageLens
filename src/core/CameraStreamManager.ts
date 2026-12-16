@@ -720,12 +720,10 @@ export class CameraStreamManager {
       const minEv = typeof caps.exposureCompensation.min === 'number' ? caps.exposureCompensation.min : 0;
 
       let desiredEv = currentEv;
-      if (rawLuma < 55 && maxEv > 0) {
-        desiredEv = Math.min(maxEv, Math.max(currentEv + maxEv * 0.35, maxEv * 0.75));
-      } else if (rawLuma < 90 && maxEv > 0) {
-        desiredEv = Math.min(maxEv, Math.max(currentEv + maxEv * 0.20, maxEv * 0.45));
-      } else if (rawLuma > 225 && minEv < 0) {
-        desiredEv = Math.max(minEv, currentEv - Math.abs(minEv) * 0.30);
+      if (rawLuma < 48 && maxEv > 0) {
+        desiredEv = Math.min(maxEv, Math.max(currentEv + maxEv * 0.25, maxEv * 0.65));
+      } else if (rawLuma > 240 && minEv < 0) {
+        desiredEv = Math.max(minEv, currentEv - Math.abs(minEv) * 0.25);
       } else {
         return false;
       }
@@ -742,8 +740,8 @@ export class CameraStreamManager {
   }
 
   /**
-   * Attempt to lock camera auto-exposure & white-balance after calibration settles,
-   * preventing continuous AE/AWB hunting from injecting ~0.5-1.2 Hz brightness waves.
+   * Lock white-balance only when supported, NEVER forcing exposureMode='manual'
+   * (on Android/UVC webcams manual exposureMode without exposureTime drops shutter speed dark).
    */
   public async stabilizeCameraExposureAndWb(): Promise<boolean> {
     if (!this.currentStream) return false;
@@ -758,16 +756,11 @@ export class CameraStreamManager {
     }
     try {
       const caps = track.getCapabilities() as any;
-      const advanced: Record<string, unknown>[] = [];
-      if (Array.isArray(caps?.exposureMode) && caps.exposureMode.includes('manual')) {
-        advanced.push({ exposureMode: 'manual' });
-      }
       if (Array.isArray(caps?.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) {
-        advanced.push({ whiteBalanceMode: 'manual' });
+        await track.applyConstraints({ advanced: [{ whiteBalanceMode: 'manual' } as any] });
+        return true;
       }
-      if (advanced.length === 0) return false;
-      await track.applyConstraints({ advanced: advanced as any });
-      return true;
+      return false;
     } catch {
       return false;
     }

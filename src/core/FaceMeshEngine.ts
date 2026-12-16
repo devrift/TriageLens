@@ -104,6 +104,7 @@ export class FaceMeshEngine {
   private lastCheekShadowImbalance: number = 0;
   private lastMediaPipeDispatchAt: number = 0;
   private lastMediaPipeLatencyMs: number = 0;
+  private hasPendingBackgroundResults: boolean = false;
 
   // Auto low-light adaptation state (slowly slewed to avoid corrupting 0.75-3.0 Hz rPPG)
   private autoLowLightEnabled: boolean = true;
@@ -240,8 +241,8 @@ export class FaceMeshEngine {
     const contrastSpan = maxLuma - minLuma;
     this.lastSceneMaxLuma = maxLuma;
 
-    // Never boost pitch-black covered lens (< 15) or well-lit normal scenes
-    if (avgLuma < 15 || (avgLuma >= 85 && contrastSpan >= 45)) {
+    // Never CPU-stretch pitch-black (< 15) or normal indoor/daylight rooms (>= 45)
+    if (avgLuma < 15 || (avgLuma >= 45 && contrastSpan >= 30)) {
       return videoEl;
     }
 
@@ -309,9 +310,11 @@ export class FaceMeshEngine {
         this.faceMesh?.onResults((results: Results) => {
           this.latestResults = results;
           this.hasSucceededOnce = true;
+          this.hasPendingBackgroundResults = true;
           if (this.resolveFramePromise) {
             const resolve = this.resolveFramePromise;
             this.resolveFramePromise = null;
+            this.hasPendingBackgroundResults = false;
             resolve(results);
           }
         });
@@ -493,13 +496,24 @@ export class FaceMeshEngine {
       }
     }
 
-    if (landmarks && landmarks.length >= 468) {
+    if (!landmarks && this.hasPendingBackgroundResults && this.latestResults) {
+      this.hasPendingBackgroundResults = false;
+      mediaPipeResponded = true;
+      if (this.latestResults.multiFaceLandmarks && this.latestResults.multiFaceLandmarks.length > 0) {
+        landmarks = this.latestResults.multiFaceLandmarks[0];
+      }
+    }
+
+    const isFreshLandmarks = Boolean(landmarks && landmarks.length >= 468);
+    if (isFreshLandmarks) {
       this.missedLandmarkFrames = 0;
       this.consecutiveNoLandmarks = 0;
-    } else if (this.lastValidLandmarks && this.missedLandmarkFrames < 5) {
-      // Short grace window prevents single-frame blinks or WASM jitter from dropping live scan
+    } else if (this.lastValidLandmarks && (this.faceMeshInFlight || this.missedLandmarkFrames < 20)) {
+      // Keep steady tracking seamlessly while background WASM runs or during brief blinks
       landmarks = this.lastValidLandmarks;
-      this.missedLandmarkFrames++;
+      if (!this.faceMeshInFlight) {
+        this.missedLandmarkFrames++;
+      }
     } else if (mediaPipeResponded) {
       this.lastValidLandmarks = null;
       this.consecutiveNoLandmarks++;
@@ -507,21 +521,23 @@ export class FaceMeshEngine {
 
     // 3. If MediaPipe produced valid landmarks, compute landmark-guided telemetry
     if (landmarks && landmarks.length >= 468) {
-      // FPS-normalized landmark jitter / head motion check (using Nasion landmark 168)
-      const nasion = landmarks[FaceMeshEngine.FAST_LANDMARKS.NASION];
+      // FPS-normalized landmark jitter / head motion check only on fresh WASM updates
       let motionDetected = false;
-      if (nasion && Number.isFinite(nasion.x) && Number.isFinite(nasion.y)) {
-        if (this.prevNasionX >= 0 && this.prevNasionY >= 0) {
-          const dist = Math.hypot(nasion.x - this.prevNasionX, nasion.y - this.prevNasionY);
-          const dtSec = this.prevNasionTime > 0 ? Math.max(0.015, Math.min(0.2, (now - this.prevNasionTime) / 1000)) : 0.033;
-          const adaptiveThreshold = Math.max(0.035, Math.min(0.10, 0.055 * (dtSec / 0.033)));
-          if (dist > adaptiveThreshold) {
-            motionDetected = true;
+      if (isFreshLandmarks) {
+        const nasion = landmarks[FaceMeshEngine.FAST_LANDMARKS.NASION];
+        if (nasion && Number.isFinite(nasion.x) && Number.isFinite(nasion.y)) {
+          if (this.prevNasionX >= 0 && this.prevNasionY >= 0) {
+            const dist = Math.hypot(nasion.x - this.prevNasionX, nasion.y - this.prevNasionY);
+            const dtSec = this.prevNasionTime > 0 ? Math.max(0.015, Math.min(0.25, (now - this.prevNasionTime) / 1000)) : 0.033;
+            const adaptiveThreshold = Math.max(0.055, Math.min(0.14, 0.08 * (dtSec / 0.033)));
+            if (dist > adaptiveThreshold) {
+              motionDetected = true;
+            }
           }
+          this.prevNasionX = nasion.x;
+          this.prevNasionY = nasion.y;
+          this.prevNasionTime = now;
         }
-        this.prevNasionX = nasion.x;
-        this.prevNasionY = nasion.y;
-        this.prevNasionTime = now;
       }
 
       const validation = FaceMeshEngine.validateMobilePortraitFraming(landmarks);
@@ -559,10 +575,11 @@ export class FaceMeshEngine {
           landmarks: overlaySubset,
           lightingCondition: lightingDiag.condition,
           lightingHint: lightingDiag.hint,
+          trackingHint: motionDetected ? 'Hold still — take a calm breath' : undefined,
         };
       }
 
-      // Face landmarks detected but validation failed (too close/far/edge)
+      // Face landmarks detected but validation failed (give calm directional guidance)
       return {
         foreheadRgb: [0, 0, 0],
         luma: 0.0,
@@ -571,6 +588,7 @@ export class FaceMeshEngine {
         motionDetected,
         hasLandmarks: true,
         landmarks: this.populateOverlayLandmarks(landmarks),
+        trackingHint: validation.hint ?? 'Center your face gently inside the oval',
       };
     }
 
@@ -591,6 +609,7 @@ export class FaceMeshEngine {
         isTrackingValid: false,
         motionDetected: false,
         hasLandmarks: false,
+        trackingHint: 'Look gently toward the camera in steady light',
       };
     }
 
@@ -991,9 +1010,11 @@ export class FaceMeshEngine {
    * Relaxed mobile portrait framing validator for live arm's-length phone cameras,
    * while preserving strict validateFaceTracking() unit-test thresholds.
    */
-  public static validateMobilePortraitFraming(landmarks: NormalizedLandmark[]): { isTrackingValid: boolean; reason?: string } {
+  public static validateMobilePortraitFraming(
+    landmarks: NormalizedLandmark[]
+  ): { isTrackingValid: boolean; reason?: string; hint?: string } {
     if (!landmarks || landmarks.length === 0) {
-      return { isTrackingValid: false, reason: 'NO_LANDMARKS' };
+      return { isTrackingValid: false, reason: 'NO_LANDMARKS', hint: 'Look toward the camera so we can find your face' };
     }
 
     let minX = 1.0;
@@ -1010,14 +1031,23 @@ export class FaceMeshEngine {
       if (lm.y > maxY) maxY = lm.y;
     }
 
-    if (minX < 0.008 || maxX > 0.992 || minY < 0.008 || maxY > 0.992) {
-      return { isTrackingValid: false, reason: 'BORDER_VIOLATION' };
+    if (minX < 0.008) {
+      return { isTrackingValid: false, reason: 'BORDER_VIOLATION', hint: 'Center your face inside the oval' };
+    }
+    if (maxX > 0.992) {
+      return { isTrackingValid: false, reason: 'BORDER_VIOLATION', hint: 'Center your face inside the oval' };
+    }
+    if (minY < 0.008) {
+      return { isTrackingValid: false, reason: 'BORDER_VIOLATION', hint: 'Lower your head or tilt camera down slightly' };
+    }
+    if (maxY > 0.992) {
+      return { isTrackingValid: false, reason: 'BORDER_VIOLATION', hint: 'Raise your phone slightly so your chin fits' };
     }
 
     const width = Math.max(0, maxX - minX);
     const height = Math.max(0, maxY - minY);
     if (width * height < 0.04) {
-      return { isTrackingValid: false, reason: 'FACE_TOO_SMALL' };
+      return { isTrackingValid: false, reason: 'FACE_TOO_SMALL', hint: 'Move slightly closer to the camera' };
     }
 
     return { isTrackingValid: true };
@@ -1182,5 +1212,6 @@ export class FaceMeshEngine {
     this.lastCheekShadowImbalance = 0;
     this.lastMediaPipeDispatchAt = 0;
     this.lastMediaPipeLatencyMs = 0;
+    this.hasPendingBackgroundResults = false;
   }
 }

@@ -196,6 +196,7 @@ class TriageAppUI {
       sqiThreshold: 0.65,
       asymmetryAlertThreshold: 0.12,
       minLumaThreshold: 42,
+      qualityFailureTimeoutMs: 4000,
     });
 
     const isAppContext = this.isAppShellActive();
@@ -1636,22 +1637,26 @@ class TriageAppUI {
       return;
     }
 
-    // Signal drop or invalid condition -> freeze active calculation immediately
+    // Signal drop or invalid condition -> calmly guide the user where to adjust without panicky alarms
     this.isCalculationFrozen = true;
     this.statusDotEl.className = 'status-dot warning';
-    this.qualityTextEl.textContent = 'Poor Signal / Adjust Position';
 
     if (diag.fingerContactLost) {
-      this.cameraStatusText.textContent = 'Place Finger Firmly Over Rear Lens';
+      this.qualityTextEl.textContent = 'Adjust Finger';
+      this.cameraStatusText.textContent = 'Gently cover rear camera and flash with fingertip';
     } else if (diag.reason === 'LOW_LIGHT' || (diag.insufficientLuminance && !diag.motionArtifactDetected)) {
-      this.cameraStatusText.textContent = 'Low Light — Move to Brighter Area';
+      this.qualityTextEl.textContent = 'Need More Light';
+      this.cameraStatusText.textContent = diag.lightingHint ?? 'Face a soft light or window gently';
     } else if (diag.motionArtifactDetected) {
-      this.cameraStatusText.textContent = 'Center Face & Hold Still';
+      const calmHint = diag.trackingHint ?? 'Center your face gently inside the oval';
+      this.qualityTextEl.textContent = 'Aligning Face...';
+      this.cameraStatusText.textContent = calmHint;
     } else {
-      this.cameraStatusText.textContent = 'Poor Signal — Hold Steady';
+      this.qualityTextEl.textContent = 'Stabilizing Signal...';
+      this.cameraStatusText.textContent = diag.lightingHint ?? 'Hold still — breathe calmly';
     }
 
-    // After 1.5s continuous poor quality, return active metrics to N/A
+    // After 3.5s continuous poor quality, return active metrics to N/A
     if (this.qualityDropTimer === null && (state === 'ACQUIRING' || state === 'CALIBRATING')) {
       this.qualityDropTimer = setTimeout(() => {
         if (this.isCalculationFrozen) {
@@ -1660,7 +1665,7 @@ class TriageAppUI {
           this.waveformPoints.length = 0;
         }
         this.qualityDropTimer = null;
-      }, 1500);
+      }, 3500);
     }
   }
 
@@ -1985,8 +1990,23 @@ class TriageAppUI {
     this.hasActiveSignalSamples = false;
     this.waveformPoints.length = 0;
 
-    this.cameraStatusText.textContent = err.message || 'Sensor Error';
-    this.qualityTextEl.textContent = 'Poor Signal / Error';
+    const msg = err?.message || '';
+    if (msg.includes('MOTION_ARTIFACT')) {
+      this.qualityTextEl.textContent = 'Face Alignment Lost';
+      this.cameraStatusText.textContent = 'Center your face calmly inside the oval and tap Initiate Scan';
+    } else if (msg.includes('LOW_LIGHT')) {
+      this.qualityTextEl.textContent = 'Need More Light';
+      this.cameraStatusText.textContent = 'Face a gentle lamp or window and tap Initiate Scan';
+    } else if (msg.includes('FINGER_OFF')) {
+      this.qualityTextEl.textContent = 'Finger Moved';
+      this.cameraStatusText.textContent = 'Cover rear lens and flash lightly, then tap Initiate Scan';
+    } else if (msg.includes('POOR_SNR')) {
+      this.qualityTextEl.textContent = 'Signal Unsteady';
+      this.cameraStatusText.textContent = 'Rest still in steady lighting and tap Initiate Scan';
+    } else {
+      this.qualityTextEl.textContent = 'Scan Paused';
+      this.cameraStatusText.textContent = msg || 'Please hold steady and try again';
+    }
     this.statusDotEl.className = 'status-dot critical';
     this.progressBar.style.width = '0%';
     this.btnPrimaryScan.textContent = 'Initiate Scan';

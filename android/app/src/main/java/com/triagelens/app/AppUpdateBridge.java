@@ -103,11 +103,11 @@ public class AppUpdateBridge {
                 ? pInfo.getLongVersionCode()
                 : pInfo.versionCode;
             JSONObject obj = new JSONObject();
-            obj.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.2.12");
+            obj.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.2.13");
             obj.put("versionCode", vCode);
             return obj.toString();
         } catch (Exception e) {
-            return "{\"versionName\":\"1.2.12\",\"versionCode\":18}";
+            return "{\"versionName\":\"1.2.13\",\"versionCode\":19}";
         }
     }
 
