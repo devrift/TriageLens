@@ -84,6 +84,24 @@ npm run build
 
 ---
 
+
+## 🐍 Python rPPG Engine (Offline / Recorded Video)
+
+The `python/` folder contains a numpy-based rPPG engine that mirrors the JavaScript
+pipeline: POS, CHROM and green channel, band-pass filtering, SQI/SNR scoring, peak
+timing and heart-rate fusion. It also rejects a finger or wall with the same face
+appearance guard.
+
+```bash
+cd python
+pip install -r requirements.txt
+python -m triagelens_rppg path/to/face.mp4 --pretty
+python -m triagelens_rppg.server --port 8765
+```
+
+The live webcam path in the PWA and Android app stays in JavaScript so it works
+offline. See `python/README.md` for details.
+
 ## 🔑 Vercel Environment Variables (AI Companion)
 
 Set these in Vercel: Project → Settings → Environment Variables (Production and Preview).

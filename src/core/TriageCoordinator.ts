@@ -98,6 +98,7 @@ export class TriageCoordinator {
   private scanSessionId: number = 0;
   private stateStartTime: number = 0;
   private lastQualityFailureTimestamp: number = 0;
+  private calibrationInvalidSince: number = 0;
   private lastLiveTelemetryEmitTime: number = 0;
   private attachedVideoEl: HTMLVideoElement | null = null;
   private cameraResolution: { width: number; height: number } = { width: 640, height: 480 };
@@ -365,6 +366,7 @@ export class TriageCoordinator {
     this.latestFhGrFilteredSample = 0;
     this.activeFaceChannelId = 'pos';
     this.lastQualityFailureTimestamp = 0;
+    this.calibrationInvalidSince = 0;
     this.lastLiveTelemetryEmitTime = 0;
     this.hasAttemptedWhiteoutReduce = false;
     this.hasDisabledTorchForWhiteout = false;
@@ -461,7 +463,13 @@ export class TriageCoordinator {
           } else {
             this.onFaceLandmarks?.(null);
           }
-          if (faceResult && faceResult.isTrackingValid) {
+          const faceEngineStatus = this.faceEngine.getDiagnosticStatus?.();
+          const needsMesh = Boolean(faceEngineStatus?.mediaPipeActive);
+          const meshLocked = !needsMesh || Boolean(faceResult?.hasLandmarks);
+          if (faceResult && faceResult.isTrackingValid && !meshLocked) {
+            trackingHint = trackingHint ?? 'No face found — point the camera at your face in even light';
+          }
+          if (faceResult && faceResult.isTrackingValid && meshLocked) {
             r = faceResult.foreheadRgb[0];
             g = faceResult.foreheadRgb[1];
             b = faceResult.foreheadRgb[2];
@@ -618,7 +626,7 @@ export class TriageCoordinator {
       this.activeFaceChannelId = bestChanId;
 
       // Guard ~6-7s FFT transition and hardware EV/torch settling against false POOR_SNR aborts
-      const liveAbortSqiFloor = Math.min(this.config.sqiThreshold, 0.15);
+      const liveAbortSqiFloor = Math.max(0.20, Math.min(this.config.sqiThreshold * 0.45, 0.30));
       const sqiSettled =
         this.sqiBufferFullSince > 0 &&
         now - this.sqiBufferFullSince >= 1500 &&
@@ -692,9 +700,14 @@ export class TriageCoordinator {
         }
       } else if (this.state === 'CALIBRATING') {
         if (!isAcceptable) {
-          // Hold calibration countdown until valid face/finger lock is achieved
-          this.stateStartTime = now;
+          // Hold calibration countdown until valid face/finger lock is achieved.
+          // A brief single-frame miss (under 350 ms) does not restart the countdown.
+          if (this.calibrationInvalidSince === 0) this.calibrationInvalidSince = now;
+          if (now - this.calibrationInvalidSince >= 350) {
+            this.stateStartTime = now;
+          }
         } else {
+          this.calibrationInvalidSince = 0;
           // Lock white balance early during calibration so any camera HAL transient settles BEFORE ACQUIRING starts
           if (this.mode === 'face' && !this.hasLockedCameraAe && now - this.stateStartTime >= 500) {
             this.hasLockedCameraAe = true;
@@ -827,8 +840,14 @@ export class TriageCoordinator {
 
     // Gate live values on signal quality so noisy frames never show as real vitals.
     const bufferFull = activeSqiEngine.isBufferFull();
-    const isSignalTooNoisy = bufferFull && sqiEval.sqi < 0.12;
+    const liveSqiMin = this.mode === 'face' ? 0.34 : 0.18;
+    const liveSnrMin = this.mode === 'face' ? -2.0 : -6.0;
+    const isSignalTooNoisy =
+      bufferFull && (sqiEval.sqi < liveSqiMin || sqiEval.snrDb < liveSnrMin);
     if (isSignalTooNoisy) {
+      liveBpm = null;
+    }
+    if (liveBpm !== null && (liveBpm < 40 || liveBpm > 190)) {
       liveBpm = null;
     }
 
@@ -1080,9 +1099,10 @@ export class TriageCoordinator {
     const finalSqi = best.finalSqi;
 
     // Never emit synthetic/noisy cardiac or respiratory vitals when acquisition is invalid or too short
+    const minFinalSqi = Math.max(0.24, Math.min(0.32, this.config.sqiThreshold * 0.45));
     const isSignalInvalid =
       best.samples.length < 90 ||
-      (this.sqiEngine.isBufferFull() && finalSqi < 0.12);
+      (this.sqiEngine.isBufferFull() && (finalSqi < minFinalSqi || best.snrDb < -6.0));
     if (isSignalInvalid) {
       finalBpm = 0.0;
     }

@@ -33,6 +33,16 @@ export interface FaceMeshResult extends FaceTrackingResult {
   landmarks?: Array<{ x: number; y: number }>;
 }
 
+export interface FaceAppearanceResult {
+  ok: boolean;
+  reason?: 'NOT_SKIN' | 'TOO_RED' | 'FLAT_IMAGE';
+  skinFraction: number;
+  saturation: number;
+  cr: number;
+  textureStd: number;
+  edge: number;
+}
+
 export class FaceMeshEngine {
   // Forehead ROI landmark indices: [10, 67, 109, 297, 338, 9]
   public static readonly FOREHEAD_LANDMARKS = [10, 67, 109, 297, 338, 9] as const;
@@ -51,12 +61,25 @@ export class FaceMeshEngine {
   //   42    : Nose tip (1)
   //   43    : Right eye inner (133)
   //   44    : Left eye inner (362)
-  public static readonly OVERLAY_LANDMARK_INDICES = [
+  // Extra facial feature contours (eyes, brows, lips, nose) drawn as a clean mesh overlay.
+  public static readonly OVERLAY_FEATURE_PATHS: ReadonlyArray<{ closed: boolean; indices: ReadonlyArray<number> }> = [
+    { closed: true, indices: [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246] },
+    { closed: true, indices: [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388] },
+    { closed: false, indices: [70, 63, 105, 66, 107, 55, 65, 52] },
+    { closed: false, indices: [300, 293, 334, 296, 336, 285, 295, 282] },
+    { closed: true, indices: [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185] },
+    { closed: false, indices: [168, 6, 197, 195, 5, 4, 1] },
+    { closed: false, indices: [98, 2, 327] },
+  ];
+
+  public static readonly OVERLAY_LANDMARK_INDICES: ReadonlyArray<number> = [
     10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
     397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
     172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
     9, 168, 33, 263, 61, 291, 1, 133, 362,
-  ] as const;
+  ].concat(
+    Array.from(new Set(FaceMeshEngine.OVERLAY_FEATURE_PATHS.flatMap((p) => p.indices)))
+  );
   private static readonly ROI_SAMPLE_SIZE = 64;
   private static readonly PROBE_SIZE = 16;
 
@@ -174,6 +197,7 @@ export class FaceMeshEngine {
   private lastValidLandmarks: NormalizedLandmark[] | null = null;
   private missedLandmarkFrames: number = 0;
   private consecutiveNoLandmarks: number = 0;
+  private lastFreshLandmarksAt: number = 0;
 
   // Temporal EMA ROI stabilizers (prevent +-1..2 px MediaPipe landmark jitter from shifting crop edges)
   private readonly smoothForeheadBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, active: false };
@@ -505,6 +529,135 @@ export class FaceMeshEngine {
   }
 
   /**
+   * Check that the pixels inside the detected face really look like a human face
+   * (skin tones, not a saturated red finger, and with real facial texture).
+   * Pure function so it can be unit tested without a camera.
+   */
+  public static evaluateFaceAppearance(
+    pixels: Uint8ClampedArray,
+    width: number,
+    height: number
+  ): FaceAppearanceResult {
+    const pixelCount = Math.min(pixels.length >> 2, Math.max(0, width * height));
+    if (pixelCount <= 0) {
+      return { ok: true, skinFraction: 1, saturation: 0, cr: 128, textureStd: 0, edge: 0 };
+    }
+    const gray = new Float32Array(pixelCount);
+    let skinLike = 0;
+    let sumSat = 0;
+    let sumCr = 0;
+    let sumGray = 0;
+    for (let i = 0; i < pixelCount; i++) {
+      const o = i * 4;
+      const r = pixels[o];
+      const g = pixels[o + 1];
+      const b = pixels[o + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+      const cr = 128 + 0.5 * r - 0.4187 * g - 0.0813 * b;
+      const cb = 128 - 0.1687 * r - 0.3313 * g + 0.5 * b;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      sumSat += sat;
+      sumCr += cr;
+      gray[i] = luma;
+      sumGray += luma;
+      if (
+        luma >= 28 && luma <= 248 &&
+        cr >= 130 && cr <= 184 &&
+        cb >= 70 && cb <= 138 &&
+        sat <= 0.68 &&
+        r >= g * 0.82 && r >= b * 0.95
+      ) {
+        skinLike++;
+      }
+    }
+    const meanSat = sumSat / pixelCount;
+    const meanCr = sumCr / pixelCount;
+    const meanGray = sumGray / pixelCount;
+    let varSum = 0;
+    let edgeSum = 0;
+    let edgeCount = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (idx >= pixelCount) break;
+        const d = gray[idx] - meanGray;
+        varSum += d * d;
+        if (x + 1 < width && idx + 1 < pixelCount) {
+          edgeSum += Math.abs(gray[idx + 1] - gray[idx]);
+          edgeCount++;
+        }
+        if (y + 1 < height && idx + width < pixelCount) {
+          edgeSum += Math.abs(gray[idx + width] - gray[idx]);
+          edgeCount++;
+        }
+      }
+    }
+    const textureStd = Math.sqrt(varSum / pixelCount);
+    const edge = edgeCount > 0 ? edgeSum / edgeCount : 0;
+    const skinFraction = skinLike / pixelCount;
+    let reason: FaceAppearanceResult['reason'];
+    if (meanSat > 0.58 || meanCr > 186) {
+      reason = 'TOO_RED';
+    } else if (skinFraction < 0.22) {
+      reason = 'NOT_SKIN';
+    } else if (textureStd < 4.0 || edge < 1.4) {
+      reason = 'FLAT_IMAGE';
+    }
+    return {
+      ok: reason === undefined,
+      reason,
+      skinFraction: Math.round(skinFraction * 1000) / 1000,
+      saturation: Math.round(meanSat * 1000) / 1000,
+      cr: Math.round(meanCr * 10) / 10,
+      textureStd: Math.round(textureStd * 10) / 10,
+      edge: Math.round(edge * 100) / 100,
+    };
+  }
+
+  /**
+   * Sample the inner face box from the live video and verify it looks like a real face.
+   * Returns null when pixels cannot be read (for example in unit-test mocks).
+   */
+  private sampleFaceAppearance(
+    videoEl: HTMLVideoElement,
+    landmarks: NormalizedLandmark[],
+    videoWidth: number,
+    videoHeight: number
+  ): FaceAppearanceResult | null {
+    if (!this.offscreenCanvas || !this.offscreenCtx) return null;
+    const keyIndices = [10, 152, 234, 454, 33, 263, 61, 291, 168, 1];
+    let minX = 1;
+    let maxX = 0;
+    let minY = 1;
+    let maxY = 0;
+    for (const idx of keyIndices) {
+      const lm = landmarks[idx];
+      if (!lm || !Number.isFinite(lm.x) || !Number.isFinite(lm.y)) continue;
+      if (lm.x < minX) minX = lm.x;
+      if (lm.x > maxX) maxX = lm.x;
+      if (lm.y < minY) minY = lm.y;
+      if (lm.y > maxY) maxY = lm.y;
+    }
+    const bw = maxX - minX;
+    const bh = maxY - minY;
+    if (bw < 0.04 || bh < 0.04) return null;
+    const sx = Math.max(0, Math.min(videoWidth - 2, Math.round((minX + bw * 0.12) * videoWidth)));
+    const sy = Math.max(0, Math.min(videoHeight - 2, Math.round((minY + bh * 0.08) * videoHeight)));
+    const sw = Math.max(2, Math.min(videoWidth - sx, Math.round(bw * 0.76 * videoWidth)));
+    const sh = Math.max(2, Math.min(videoHeight - sy, Math.round(bh * 0.84 * videoHeight)));
+    const size = 44;
+    try {
+      this.offscreenCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, size, size);
+      const img = this.offscreenCtx.getImageData(0, 0, size, size);
+      return FaceMeshEngine.evaluateFaceAppearance(img.data, size, size);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Process a single video frame from HTMLVideoElement.
    * Extracts forehead spatial RGB mean and computes FAST bilateral stroke asymmetry.
    * Hardened against unready video streams, MediaPipe crashes, and offline environments.
@@ -650,15 +803,32 @@ export class FaceMeshEngine {
     if (isFreshLandmarks) {
       this.missedLandmarkFrames = 0;
       this.consecutiveNoLandmarks = 0;
-    } else if (this.lastValidLandmarks && (this.faceMeshInFlight || this.missedLandmarkFrames < 28)) {
-      // Keep steady tracking seamlessly while background WASM runs or during brief blinks
-      landmarks = this.lastValidLandmarks;
-      if (!this.faceMeshInFlight) {
-        this.missedLandmarkFrames++;
-      }
+      this.lastFreshLandmarksAt = now;
     } else if (mediaPipeResponded) {
-      this.lastValidLandmarks = null;
+      // MediaPipe answered this frame and found no face. Hold the mesh for at most 2 frames
+      // (about 66 ms) to avoid flicker on a single missed detection, then drop it.
       this.consecutiveNoLandmarks++;
+      const graceOk =
+        this.lastValidLandmarks &&
+        now - this.lastFreshLandmarksAt <= 220 &&
+        this.missedLandmarkFrames < 2;
+      if (graceOk) {
+        landmarks = this.lastValidLandmarks;
+        this.missedLandmarkFrames++;
+      } else {
+        this.lastValidLandmarks = null;
+        this.missedLandmarkFrames = 0;
+      }
+    } else if (this.lastValidLandmarks) {
+      // Reuse the last mesh only briefly while the next WASM result is still in flight.
+      const staleLimitMs = this.faceMeshInFlight ? 400 : 180;
+      if (now - this.lastFreshLandmarksAt <= staleLimitMs) {
+        landmarks = this.lastValidLandmarks;
+        this.missedLandmarkFrames++;
+      } else {
+        this.lastValidLandmarks = null;
+        this.missedLandmarkFrames = 0;
+      }
     }
 
     // 3. If MediaPipe produced valid landmarks, compute landmark-guided telemetry
@@ -684,6 +854,23 @@ export class FaceMeshEngine {
 
       const validation = FaceMeshEngine.validateMobilePortraitFraming(landmarks);
       if (validation.isTrackingValid) {
+        if (isFreshLandmarks) {
+          const appearance = this.sampleFaceAppearance(videoEl, landmarks, videoWidth, videoHeight);
+          if (appearance && !appearance.ok) {
+            // MediaPipe can put a mesh on a finger, hand or red object. Reject it.
+            this.lastValidLandmarks = null;
+            this.missedLandmarkFrames = 0;
+            return {
+              foreheadRgb: [0, 0, 0],
+              luma: 0.0,
+              asymmetryDelta: 0.0,
+              isTrackingValid: false,
+              motionDetected: false,
+              hasLandmarks: false,
+              trackingHint: 'No face found — point the camera at your face in even light',
+            };
+          }
+        }
         const aspectRatio = videoHeight > 0 ? videoWidth / videoHeight : 1.0;
         const facePose = FaceMeshEngine.computeFacePose(landmarks, aspectRatio);
         const nerve = FaceMeshEngine.evaluateNerveZones(landmarks, facePose);
@@ -766,16 +953,9 @@ export class FaceMeshEngine {
       };
     }
 
-    // If MediaPipe is healthy and actively inspected the frame but found NO face:
-    // Allow skin-verified optical forehead tracking fallback after 6 consecutive misses
-    // while strictly rejecting blank grey/white walls and covered lenses.
+    // MediaPipe is healthy and looked at this frame but found no face.
+    // Never guess a face from a warm patch: a finger or red object would fake a pulse.
     if (mediaPipeResponded) {
-      if (this.consecutiveNoLandmarks >= 6) {
-        const optical = this.extractOpticalCenterForeheadRgb(videoEl, videoWidth, videoHeight);
-        if (optical.isTrackingValid) {
-          return optical;
-        }
-      }
       return {
         foreheadRgb: [0, 0, 0],
         luma: 0.0,
@@ -783,11 +963,25 @@ export class FaceMeshEngine {
         isTrackingValid: false,
         motionDetected: false,
         hasLandmarks: false,
-        trackingHint: 'Look gently toward the camera in steady light',
+        trackingHint: 'No face found — point the camera at your face in even light',
       };
     }
 
-    // 4. Optical Center Forehead ROI Tracker Fallback (when MediaPipe is unavailable, disabled, or hung/timed out):
+    // MediaPipe is initialized and not disabled: wait for the real mesh.
+    // Never fall back to a guessed skin patch while the mesh engine is healthy.
+    if (this.isInitialized && !this.isMediaPipeDisabled) {
+      return {
+        foreheadRgb: [0, 0, 0],
+        luma: 0.0,
+        asymmetryDelta: 0.0,
+        isTrackingValid: false,
+        motionDetected: false,
+        hasLandmarks: false,
+        trackingHint: this.faceMeshInFlight ? 'Hold still — finding your face…' : 'Finding your face…',
+      };
+    }
+
+    // 4. Optical Center Forehead ROI Tracker Fallback (only when MediaPipe is unavailable/disabled):
     return this.extractOpticalCenterForeheadRgb(videoEl, videoWidth, videoHeight);
   }
 
@@ -904,11 +1098,17 @@ export class FaceMeshEngine {
     // Validate genuine human skin locus across Fitzpatrick I-VI: warm red dominance & luminance
     // Strictly rejects grey/white/black walls (where R ~ G ~ B)
     const skinChromaMargin = effectiveR - Math.min(effectiveG, effectiveB);
+    const maxChannel = Math.max(effectiveR, effectiveG, effectiveB);
+    const minChannel = Math.min(effectiveR, effectiveG, effectiveB);
+    const saturation = maxChannel > 0 ? (maxChannel - minChannel) / maxChannel : 1;
+    const cr = 128 + 0.5 * effectiveR - 0.4187 * effectiveG - 0.0813 * effectiveB;
     const isSkinLocus =
       effectiveLuma >= 38 &&
       effectiveR > 42 &&
       effectiveR >= effectiveG &&
-      skinChromaMargin >= 8;
+      skinChromaMargin >= 8 &&
+      saturation <= 0.74 &&
+      cr <= 190;
 
     const lightingDiag = this.classifyLightingCondition(rawLuma);
 
@@ -1589,6 +1789,7 @@ export class FaceMeshEngine {
     this.lastValidLandmarks = null;
     this.missedLandmarkFrames = 0;
     this.consecutiveNoLandmarks = 0;
+    this.lastFreshLandmarksAt = 0;
     this.smoothedGain = 1.0;
     this.hasInitialGain = false;
     this.lastLutGain = -1;

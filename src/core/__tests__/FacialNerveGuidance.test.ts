@@ -119,24 +119,23 @@ describe('Facial nerve map and face angle guidance', () => {
     const engine = new FaceMeshEngine();
     const width = 160;
     const height = 120;
-    const frame = new Uint8ClampedArray(width * height * 4);
-    for (let i = 0; i < frame.length; i += 4) {
-      frame[i] = 180;
-      frame[i + 1] = 130;
-      frame[i + 2] = 110;
-      frame[i + 3] = 255;
-    }
 
     (engine as any).offscreenCanvas = { width: 64, height: 64 };
     (engine as any).offscreenCtx = {
       drawImage: () => {},
       getImageData: (_x: number, _y: number, w: number, h: number) => {
         const out = new Uint8ClampedArray(w * h * 4);
-        for (let i = 0; i < out.length; i += 4) {
-          out[i] = frame[i % frame.length];
-          out[i + 1] = frame[(i + 1) % frame.length];
-          out[i + 2] = frame[(i + 2) % frame.length];
-          out[i + 3] = 255;
+        for (let i = 0; i < w * h; i++) {
+          const px = i % w;
+          const py = Math.floor(i / w);
+          const dark =
+            (py >= Math.floor(h * 0.25) && py <= Math.floor(h * 0.38) && px >= Math.floor(w * 0.18) && px <= Math.floor(w * 0.82)) ||
+            (py >= Math.floor(h * 0.62) && py <= Math.floor(h * 0.72) && px >= Math.floor(w * 0.3) && px <= Math.floor(w * 0.7));
+          const o = i * 4;
+          out[o] = dark ? 92 : 180;
+          out[o + 1] = dark ? 66 : 130;
+          out[o + 2] = dark ? 54 : 110;
+          out[o + 3] = 255;
         }
         return { data: out };
       },

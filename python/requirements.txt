@@ -1,0 +1,4 @@
+numpy>=1.26
+opencv-python-headless>=4.9
+# Optional: better face detection than Haar cascade (not required)
+# mediapipe>=0.10

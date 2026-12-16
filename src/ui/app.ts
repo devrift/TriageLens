@@ -19,6 +19,7 @@ import {
   VitalsTelemetry,
 } from '../types/triage';
 import { TriageCoordinator } from '../core/TriageCoordinator';
+import { FaceMeshEngine } from '../core/FaceMeshEngine';
 import {
   listSessions,
   saveSession,
@@ -47,6 +48,12 @@ import {
 type AppTab = 'scanner' | 'mode' | 'history' | 'settings';
 
 const SETTINGS_STORAGE_KEY = 'triagelens_settings_v1';
+
+// Face feature contours (eyes, brows, lips, nose) mapped to positions in the overlay landmark subset.
+const OVERLAY_FEATURE_STROKES = FaceMeshEngine.OVERLAY_FEATURE_PATHS.map((path) => ({
+  closed: path.closed,
+  positions: path.indices.map((idx) => FaceMeshEngine.OVERLAY_LANDMARK_INDICES.indexOf(idx)),
+}));
 
 interface PersistedSettings {
   autoLowLightBoost: boolean;
@@ -1134,24 +1141,62 @@ class TriageAppUI {
     const offsetX = (renderedW - viewW) * 0.5;
     const offsetY = (renderedH - viewH) * 0.5;
 
-    const px = (idx: number) => (landmarks[idx].x * renderedW - offsetX) * dpr;
-    const py = (idx: number) => (landmarks[idx].y * renderedH - offsetY) * dpr;
+    // The preview video is mirrored for selfie view. Mirror x here too, and keep the canvas
+    // itself un-mirrored (CSS), so numbers and labels read the right way round.
+    const toX = (nx: number) => (viewW - (nx * renderedW - offsetX)) * dpr;
+    const toY = (ny: number) => (ny * renderedH - offsetY) * dpr;
+    const px = (idx: number) => toX(landmarks[idx].x);
+    const py = (idx: number) => toY(landmarks[idx].y);
 
     this.cameraPillFrame.classList.add('has-face-mesh');
 
-    // 1. Face oval contour (indices 0..35)
+    const traceSmooth = (points: Array<{ x: number; y: number }>, closed: boolean) => {
+      if (points.length < 2) return;
+      ctx.beginPath();
+      if (closed) {
+        const last = points[points.length - 1];
+        const first = points[0];
+        ctx.moveTo((last.x + first.x) / 2, (last.y + first.y) / 2);
+        for (let i = 0; i < points.length; i++) {
+          const cur = points[i];
+          const next = points[(i + 1) % points.length];
+          ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) / 2, (cur.y + next.y) / 2);
+        }
+        ctx.closePath();
+      } else {
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length - 1; i++) {
+          const cur = points[i];
+          const next = points[i + 1];
+          ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) / 2, (cur.y + next.y) / 2);
+        }
+        const last = points[points.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
+    };
+
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(px(0), py(0));
-    for (let i = 1; i <= 35; i++) {
-      ctx.lineTo(px(i), py(i));
-    }
-    ctx.closePath();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
-    ctx.lineWidth = Math.max(1, 1.15 * dpr);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // 1. Smooth face oval contour (indices 0..35)
+    const ovalPoints: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= 35; i++) ovalPoints.push({ x: px(i), y: py(i) });
+    traceSmooth(ovalPoints, true);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+    ctx.lineWidth = Math.max(1, 1.1 * dpr);
     ctx.stroke();
 
-    // 2. Forehead rPPG optical ROI box from upper contour + glabella (0, 1, 2, 34, 35, 36)
+    // 2. Eyes, brows, lips and nose contours
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = Math.max(0.8, 0.9 * dpr);
+    for (const stroke of OVERLAY_FEATURE_STROKES) {
+      const pts = stroke.positions.map((pos) => ({ x: px(pos), y: py(pos) }));
+      traceSmooth(pts, stroke.closed);
+      ctx.stroke();
+    }
+
+    // 3. Forehead rPPG optical ROI box from upper contour + glabella (0, 1, 2, 34, 35, 36)
     const fhIdx = [0, 1, 2, 34, 35, 36];
     let minFx = Infinity;
     let maxFx = -Infinity;
@@ -1174,40 +1219,34 @@ class TriageAppUI {
     const boxH = fhH;
 
     ctx.fillStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.12)'
-      : 'rgba(255, 255, 255, 0.08)';
+      ? 'rgba(255, 159, 10, 0.10)'
+      : 'rgba(255, 255, 255, 0.07)';
     ctx.fillRect(boxX, boxY, boxW, boxH);
-
     ctx.strokeStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.72)'
-      : 'rgba(130, 225, 255, 0.78)';
-    ctx.lineWidth = Math.max(1, 1.1 * dpr);
+      ? 'rgba(255, 159, 10, 0.68)'
+      : 'rgba(130, 225, 255, 0.72)';
+    ctx.lineWidth = Math.max(1, 1.0 * dpr);
     ctx.setLineDash([4 * dpr, 3 * dpr]);
     ctx.strokeRect(boxX, boxY, boxW, boxH);
     ctx.setLineDash([]);
 
-    // 3. Midline cranial axis: top (0) -> nasion (37) -> nose tip (42) -> chin (18)
+    // 4. Midline axis and eye / mouth reference lines
     ctx.beginPath();
     ctx.moveTo(px(0), py(0));
     ctx.lineTo(px(37), py(37));
     if (landmarks[42]) ctx.lineTo(px(42), py(42));
     ctx.lineTo(px(18), py(18));
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-    ctx.lineWidth = Math.max(1, 0.9 * dpr);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
+    ctx.lineWidth = Math.max(1, 0.85 * dpr);
     ctx.stroke();
 
-    // 4. Inter-ocular & oral commissure FAST symmetry vectors + cheek struts
     ctx.beginPath();
     ctx.moveTo(px(38), py(38));
     ctx.lineTo(px(39), py(39));
     ctx.moveTo(px(40), py(40));
     ctx.lineTo(px(41), py(41));
-    ctx.moveTo(px(38), py(38));
-    ctx.lineTo(px(40), py(40));
-    ctx.moveTo(px(39), py(39));
-    ctx.lineTo(px(41), py(41));
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.lineWidth = Math.max(1, 1.0 * dpr);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = Math.max(1, 0.9 * dpr);
     ctx.stroke();
 
     // 5. Key anatomical tracking nodes
@@ -1216,55 +1255,54 @@ class TriageAppUI {
     if (landmarks[44]) keyPoints.push(44);
     ctx.fillStyle = this.isCalculationFrozen
       ? 'rgba(255, 159, 10, 0.92)'
-      : 'rgba(255, 255, 255, 0.92)';
+      : 'rgba(255, 255, 255, 0.88)';
     for (const idx of keyPoints) {
       ctx.beginPath();
-      ctx.arc(px(idx), py(idx), 1.9 * dpr, 0, Math.PI * 2);
+      ctx.arc(px(idx), py(idx), 1.5 * dpr, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
     // 6. Facial nerve guide overlay (green = traced, amber = adjust your face)
     if (nerveOverlay && nerveOverlay.length > 0) {
-      const normX = (nx: number) => (nx * renderedW - offsetX) * dpr;
-      const normY = (ny: number) => (ny * renderedH - offsetY) * dpr;
       ctx.save();
-      for (const zone of nerveOverlay) {
-        const color = zone.visible ? 'rgba(52, 199, 89, 0.94)' : 'rgba(255, 159, 10, 0.96)';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      nerveOverlay.forEach((zone, zi) => {
+        const color = zone.visible ? 'rgba(52, 199, 89, 0.95)' : 'rgba(255, 159, 10, 0.96)';
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
-        ctx.lineWidth = Math.max(1.2, 1.5 * dpr);
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(1.1, 1.35 * dpr);
         for (const path of zone.paths) {
           if (path.length < 2) continue;
-          ctx.beginPath();
-          ctx.moveTo(normX(path[0].x), normY(path[0].y));
-          for (let i = 1; i < path.length; i++) ctx.lineTo(normX(path[i].x), normY(path[i].y));
+          const pts = path.map((p) => ({ x: toX(p.x), y: toY(p.y) }));
+          traceSmooth(pts, false);
           ctx.stroke();
-          for (const p of path) {
+          const nodeIdx = [0, Math.floor(pts.length / 2), pts.length - 1];
+          for (const ni of nodeIdx) {
+            const p = pts[ni];
             ctx.beginPath();
-            ctx.arc(normX(p.x), normY(p.y), Math.max(1, 1.25 * dpr), 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, Math.max(1, 1.15 * dpr), 0, Math.PI * 2);
             ctx.fill();
           }
         }
-        const lx = normX(zone.labelPoint.x);
-        const ly = normY(zone.labelPoint.y);
-        const label = zone.label.toUpperCase();
-        ctx.font = `600 ${Math.max(8, 8.5 * dpr)}px Inter, system-ui, sans-serif`;
-        const tw = ctx.measureText(label).width;
-        const padX = 4 * dpr;
-        const bh = 13 * dpr;
-        const bx = Math.min(cw - tw - padX * 2 - 2, Math.max(2, lx - tw / 2 - padX));
-        const by = Math.min(ch - bh - 2, Math.max(2, ly - bh - 4 * dpr));
-        ctx.fillStyle = 'rgba(4, 10, 14, 0.72)';
+        // Numbered badge at the zone anchor; the strip below lists the zone names.
+        const bx = toX(zone.labelPoint.x);
+        const by = toY(zone.labelPoint.y);
+        const r = Math.max(6.5, 7 * dpr);
         ctx.beginPath();
-        ctx.roundRect(bx, by, tw + padX * 2, bh, 5 * dpr);
+        ctx.arc(bx, by, r, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(4, 10, 14, 0.84)';
         ctx.fill();
+        ctx.lineWidth = Math.max(1, 1.2 * dpr);
+        ctx.strokeStyle = color;
+        ctx.stroke();
         ctx.fillStyle = color;
+        ctx.font = `700 ${Math.max(8, 8.5 * dpr)}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, bx + padX, by + bh / 2 + 0.5);
-      }
+        ctx.fillText(String(zi + 1), bx, by + 0.5 * dpr);
+      });
       ctx.restore();
     }
     this.updateNerveZoneStrip(nerveOverlay ?? null);
@@ -1289,8 +1327,8 @@ class TriageAppUI {
     const visibleCount = nerveOverlay.filter((z) => z.visible).length;
     const chips = nerveOverlay
       .map(
-        (z) =>
-          `<span class="nerve-chip${z.visible ? '' : ' off'}"><i></i>${z.label}${z.visible ? '' : ' · adjust'}</span>`
+        (z, i) =>
+          `<span class="nerve-chip${z.visible ? '' : ' off'}"><span class="nerve-chip-index">${i + 1}</span>${z.label}${z.visible ? '' : ' · adjust'}</span>`
       )
       .join('');
     const hint =
@@ -1729,6 +1767,7 @@ class TriageAppUI {
           ? 'status-dot warning'
           : 'status-dot';
       if (state === 'CALIBRATING') {
+        this.cameraStatusText.textContent = 'Hold still — calibrating baseline...';
         if (diag.lightingCondition && diag.lightingCondition !== 'OPTIMAL' && diag.lightingHint) {
           this.qualityTextEl.textContent = diag.lightingHint;
         } else {
@@ -1765,6 +1804,23 @@ class TriageAppUI {
     } else {
       this.qualityTextEl.textContent = 'Stabilizing Signal...';
       this.cameraStatusText.textContent = diag.lightingHint ?? 'Hold still — breathe calmly';
+    }
+
+    // Face or finger lost: never leave an old pulse number on screen while asking to adjust.
+    if (diag.motionArtifactDetected || diag.fingerContactLost) {
+      this.hrEl.className = 'card-status-text';
+      this.hrEl.textContent = 'Gathering...';
+      this.hrUnitEl.textContent = '';
+      this.rrEl.className = 'card-status-text';
+      this.rrEl.textContent = 'Gathering...';
+      this.rrUnitEl.textContent = '';
+      this.sqiEl.className = 'card-status-text';
+      this.sqiEl.textContent = 'Gathering...';
+      this.sqiUnitEl.textContent = '';
+      this.rhythmEl.textContent = 'Gathering...';
+      this.rhythmSubEl.textContent = 'Need 3+ beats';
+      this.stressEl.textContent = 'Gathering...';
+      this.stressSubEl.textContent = 'Need 3+ beats';
     }
 
     // After 3.5s continuous poor quality, return active metrics to N/A

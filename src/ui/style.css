@@ -1752,7 +1752,8 @@ button.liquid-glass-card:active,
   height: 100%;
   pointer-events: none;
   z-index: 4;
-  transform: scaleX(-1);
+  /* Not CSS-mirrored: the canvas code mirrors x itself so labels stay readable. */
+  transform: none;
   opacity: 0;
   transition: opacity 0.25s ease;
 }
@@ -3256,6 +3257,24 @@ button.liquid-glass-card:active,
   border-color: rgba(255, 159, 10, 0.42);
 }
 .nerve-chip.off i { background: #ff9f0a; }
+.nerve-chip-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  background: rgba(52, 199, 89, 0.22);
+  color: #b8ffd0;
+  flex: none;
+}
+.nerve-chip.off .nerve-chip-index {
+  background: rgba(255, 159, 10, 0.22);
+  color: #ffe2b8;
+}
 .nerve-strip-hint {
   margin-top: 6px;
   font-size: 10px;

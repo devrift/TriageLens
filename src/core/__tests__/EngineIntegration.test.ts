@@ -802,14 +802,14 @@ describe('Engine Integration & Subsystem Tests', () => {
       const video = { readyState: 4, videoWidth: 640, videoHeight: 480 } as HTMLVideoElement;
 
       try {
-        // Frame 1 times out at 350ms and falls back cleanly to optical skin tracking
+        // Frame 1 times out at 350ms: no guessed skin patch while MediaPipe is still considered healthy
         const p1 = engine.processFrame(video);
         await vi.advanceTimersByTimeAsync(360);
         const r1 = await p1;
-        expect(r1?.isTrackingValid).toBe(true);
+        expect(r1?.isTrackingValid).toBe(false);
         expect(r1?.hasLandmarks).toBe(false);
 
-        // After > 1000ms elapsed with hung send(), MediaPipe is disabled cleanly without deadlock
+        // After > 1000ms elapsed with hung send(), MediaPipe is disabled and optical fallback takes over
         await vi.advanceTimersByTimeAsync(750);
         const r2 = await engine.processFrame(video);
         expect(r2?.isTrackingValid).toBe(true);
@@ -1042,9 +1042,14 @@ describe('Engine Integration & Subsystem Tests', () => {
       const pixelData = new Uint8ClampedArray(64 * 64 * 4);
       for (let i = 0; i < 64 * 64; i++) {
         const off = i * 4;
-        pixelData[off] = 175;
-        pixelData[off + 1] = 120;
-        pixelData[off + 2] = 95;
+        const px = i % 64;
+        const py = Math.floor(i / 64);
+        const dark =
+          (py >= 18 && py <= 26 && px >= 12 && px <= 52) ||
+          (py >= 42 && py <= 47 && px >= 20 && px <= 44);
+        pixelData[off] = dark ? 92 : 175;
+        pixelData[off + 1] = dark ? 66 : 120;
+        pixelData[off + 2] = dark ? 54 : 95;
         pixelData[off + 3] = 255;
       }
 

@@ -1,14 +1,16 @@
 {
-  "version": "1.2.18",
-  "versionCode": 24,
+  "version": "1.2.19",
+  "versionCode": 25,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.18 Available",
+  "title": "TriageLens v1.2.19 Available",
   "releaseNotes": [
-    "New Facial Nerve Map on the face mesh: traces the five facial nerve regions (temporal, zygomatic, buccal, marginal mandibular, cervical). Each zone turns green when clearly tracked and amber when hidden",
-    "Face angle guidance: if your head is turned, tilted, off-centre, too close or too far, the scan pauses and tells you how to adjust your face toward the camera. The nerve strip shows how many zones are traced",
-    "Keeps the v1.2.17 fixes: working 468-point MediaPipe face mesh, new icon, and shared Android signing key so updates install over old builds"
+    "Face guard: the face mesh now checks the pixels under it. A finger, hand, red object or wall is rejected, the mesh disappears, and no pulse is shown. The old mesh is no longer reused",
+    "Cleaner face mesh: smooth face outline, eyes, brows, lips and nose. Numbered nerve badges 1-5 match the numbered chips in the Facial Nerve Map strip. Labels are no longer mirrored",
+    "Stricter pulse gating: live BPM only appears after strong signal quality and steady beats. Weak signals show Gathering... or N/A instead of a random number",
+    "New Python rPPG engine in the python folder (POS, CHROM, green channel, SQI, HR, HRV and breathing rate) for recorded videos and a local HTTP bridge. The JavaScript engine stays the live in-app path",
+    "Keeps the v1.2.18 facial nerve map and face angle guidance"
   ]
 }
