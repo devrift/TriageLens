@@ -439,8 +439,15 @@ export default async function handler(req: any, res: any): Promise<void> {
     return;
   }
 
-  const geminiKey = sanitizeKey(process.env.GEMINI_API_KEY);
-  const openRouterKey = sanitizeKey(process.env.OPENROUTER_API_KEY);
+  const geminiKey = sanitizeKey(
+    process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY
+  );
+  const openRouterKey = sanitizeKey(
+    process.env.OPENROUTER_API_KEY ||
+    process.env.VITE_OPENROUTER_API_KEY
+  );
   if (!geminiKey && !openRouterKey) {
     res.status(200).json({ unconfigured: true });
     return;

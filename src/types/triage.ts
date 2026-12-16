@@ -119,6 +119,8 @@ export class CameraStreamError extends Error {
  */
 export interface FaceTrackingResult {
   foreheadRgb: [number, number, number];
+  /** Unscaled raw optical RGB before any low-light exposure boost (prevents gain drift in POS rPPG). */
+  rawForeheadRgb?: [number, number, number];
   luma: number;
   rawLuma?: number;
   lowLightBoostActive?: boolean;

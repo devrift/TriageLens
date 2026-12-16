@@ -672,6 +672,7 @@ export class PeakDetector {
 
   private lastPeakTimestamp: number = -1e9;
   private lastSampleTimestamp: number = -1e9;
+  private lastCandidateTimestamp: number = -1e9;
   private runningTrough: number = 1e9;
   private readonly ibiHistory: Float64Array = new Float64Array(PeakDetector.IBI_HISTORY_CAPACITY);
   private readonly ibiScratch: Float64Array = new Float64Array(PeakDetector.IBI_HISTORY_CAPACITY);
@@ -686,6 +687,7 @@ export class PeakDetector {
     this.count = 0;
     this.lastPeakTimestamp = -1e9;
     this.lastSampleTimestamp = -1e9;
+    this.lastCandidateTimestamp = -1e9;
     this.runningTrough = 1e9;
     this.ibiCount = 0;
     this.ibiHead = 0;
@@ -693,6 +695,18 @@ export class PeakDetector {
     this.lastDetectedPeak = null;
     this.samples.fill(0);
     this.timestamps.fill(0);
+    this.ibiHistory.fill(0);
+  }
+
+  /**
+   * Clear early transient IBI history (e.g. CALIBRATING -> ACQUIRING transition)
+   * while preserving the sliding waveform buffer and filter continuity.
+   */
+  public resetIbiHistory(): void {
+    this.ibiCount = 0;
+    this.ibiHead = 0;
+    this.currentBpm = 0.0;
+    this.lastCandidateTimestamp = -1e9;
     this.ibiHistory.fill(0);
   }
 
@@ -772,10 +786,10 @@ export class PeakDetector {
       const minProminence = Math.max(1e-6, 0.40 * std);
 
       // Constraint 2: Dynamic Refractory Lockout
-      // Use 52% of median IBI to lockout dicrotic notches (which occur at ~35-45% of IBI)
+      // Use 44% of median IBI (capped at 360ms) to block dicrotic notches without locking out faster HR transitions
       const medianIbiEstimate = this.getMedianIbi();
       const dynamicRefractoryMs = medianIbiEstimate > 0
-        ? Math.max(PeakDetector.ABSOLUTE_MIN_REFRACTORY_MS, Math.min(500.0, 0.52 * medianIbiEstimate))
+        ? Math.max(PeakDetector.ABSOLUTE_MIN_REFRACTORY_MS, Math.min(360.0, 0.44 * medianIbiEstimate))
         : PeakDetector.ABSOLUTE_MIN_REFRACTORY_MS;
 
       const deltaT = tMid - this.lastPeakTimestamp;
@@ -798,6 +812,35 @@ export class PeakDetector {
         const exactPeakTimestamp = tMid + subSampleOffsetSamples * nominalDt;
 
         if (this.lastPeakTimestamp > -1e8) {
+          // Break sub-harmonic / slow-start lock when two consecutive consistent shorter intervals arrive
+          if (medianIbiEstimate > 0 && this.lastCandidateTimestamp > this.lastPeakTimestamp) {
+            const step1 = this.lastCandidateTimestamp - this.lastPeakTimestamp;
+            const step2 = exactPeakTimestamp - this.lastCandidateTimestamp;
+            if (
+              step1 >= 270.0 &&
+              step2 >= 270.0 &&
+              step1 <= 0.72 * medianIbiEstimate &&
+              step2 <= 0.72 * medianIbiEstimate &&
+              Math.abs(step1 - step2) <= 0.22 * Math.max(step1, step2)
+            ) {
+              this.ibiHistory.fill(0);
+              this.ibiHistory[0] = step1;
+              this.ibiHistory[1] = step2;
+              this.ibiHead = 0;
+              this.ibiCount = 2;
+              this.currentBpm = this.calculateTrimmedBpm();
+              this.lastPeakTimestamp = exactPeakTimestamp;
+              this.lastCandidateTimestamp = -1e9;
+              this.runningTrough = vMid;
+              this.lastDetectedPeak = { timestamp: exactPeakTimestamp, value: interpolatedPeakValue };
+              return {
+                timestamp: exactPeakTimestamp,
+                value: interpolatedPeakValue,
+                bpm: this.currentBpm,
+              };
+            }
+          }
+
           const exactIbi = exactPeakTimestamp - this.lastPeakTimestamp;
           if (exactIbi >= 240.0 && exactIbi <= 2500.0) {
             const isOutlier = medianIbiEstimate > 0 &&
@@ -816,25 +859,30 @@ export class PeakDetector {
 
               this.currentBpm = this.calculateTrimmedBpm();
               this.lastPeakTimestamp = exactPeakTimestamp;
+              this.lastCandidateTimestamp = -1e9;
               this.runningTrough = vMid;
             } else if (exactIbi > 1.65 * medianIbiEstimate) {
               // Missed beat: re-anchor peak timestamp without polluting IBI history
               this.lastPeakTimestamp = exactPeakTimestamp;
+              this.lastCandidateTimestamp = -1e9;
               this.runningTrough = vMid;
               return null;
             } else {
-              // Short premature noise spike: preserve previous lastPeakTimestamp
+              // Short candidate interval: remember timestamp so a second matching fast beat rebases immediately
+              this.lastCandidateTimestamp = exactPeakTimestamp;
               return null;
             }
           } else {
             if (exactIbi > 2500.0) {
               this.lastPeakTimestamp = exactPeakTimestamp;
+              this.lastCandidateTimestamp = -1e9;
               this.runningTrough = vMid;
             }
             return null;
           }
         } else {
           this.lastPeakTimestamp = exactPeakTimestamp;
+          this.lastCandidateTimestamp = -1e9;
           this.runningTrough = vMid;
         }
 
@@ -1129,7 +1177,27 @@ export class SignalQualityIndex {
       return { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
     }
 
-    // Sub-harmonic disambiguation: if dominant peak is > 1.35 Hz, check if 0.5*f is a genuine fundamental peak
+    const measurePeakProminence = (centerBin: number): number => {
+      const peakCore =
+        (this.power[Math.max(0, centerBin - 1)] +
+          this.power[centerBin] +
+          this.power[Math.min(halfN - 1, centerBin + 1)]) /
+        3.0;
+      let skirtSum = 0.0;
+      let skirtCount = 0;
+      const lo = Math.max(1, centerBin - 12);
+      const hi = Math.min(halfN - 1, centerBin + 12);
+      for (let k = lo; k <= hi; k++) {
+        if (Math.abs(k - centerBin) >= 4) {
+          skirtSum += this.power[k];
+          skirtCount++;
+        }
+      }
+      const floor = skirtCount > 0 ? skirtSum / skirtCount : 0.0;
+      return peakCore / (floor + 1e-12);
+    };
+
+    // Sub-harmonic disambiguation: only accept 0.5*f when it is BOTH nearly as strong (>=0.78) AND a crisp narrow peak
     const rawPeakFreq = peakBin * df;
     if (rawPeakFreq > 1.35) {
       const halfTarget = rawPeakFreq * 0.5;
@@ -1143,9 +1211,33 @@ export class SignalQualityIndex {
             bestSubBin = k;
           }
         }
-        if (bestSubBin > 0 && bestSubP > 0.58 * maxPower) {
+        if (bestSubBin > 0 && bestSubP > 0.78 * maxPower && measurePeakProminence(bestSubBin) >= 2.2) {
           peakBin = bestSubBin;
           maxPower = bestSubP;
+        }
+      }
+    } else if (rawPeakFreq < 1.02) {
+      // Motion/1-over-f sway disambiguation: check if a much sharper physiological peak sits in [1.05, 2.85] Hz (63-171 BPM)
+      let hiBin = -1;
+      let hiPower = 0.0;
+      for (let k = 1; k < halfN - 1; k++) {
+        const freq = k * df;
+        if (freq >= 1.05 && freq <= 2.85) {
+          if (this.power[k] > hiPower && this.power[k] >= this.power[k - 1] && this.power[k] >= this.power[k + 1]) {
+            hiPower = this.power[k];
+            hiBin = k;
+          }
+        }
+      }
+      if (hiBin > 0 && hiPower >= 0.46 * maxPower) {
+        const lowProm = measurePeakProminence(peakBin);
+        const hiProm = measurePeakProminence(hiBin);
+        const hiFreq = hiBin * df;
+        const isUnrelatedHarmonic = Math.abs(hiFreq - 2.0 * rawPeakFreq) > 0.14;
+        const promFactor = isUnrelatedHarmonic ? 1.15 : 1.35;
+        if (hiProm >= 2.6 && hiProm > lowProm * promFactor) {
+          peakBin = hiBin;
+          maxPower = hiPower;
         }
       }
     }
@@ -1287,9 +1379,15 @@ export function fuseHeartRateEstimates(
 
     const delta = Math.abs(peakBpm - fftBpm);
     const isRegular = ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.12;
+    const veryRegular = ibiStats !== undefined && ibiStats.count >= 5 && ibiStats.coefficientOfVariation <= 0.10;
 
     if (delta <= 3.0) {
       return isRegular ? 0.35 * peakBpm + 0.65 * fftBpm : 0.20 * peakBpm + 0.80 * fftBpm;
+    }
+
+    // If low-frequency artifact dragged moderate-SQI FFT below 62 BPM while 5+ IBIs are tightly locked >= 72 BPM
+    if (veryRegular && fftBpm < 62.0 && peakBpm >= 72.0 && sqi < 0.62) {
+      return peakBpm;
     }
 
     if (sqi >= 0.25) {

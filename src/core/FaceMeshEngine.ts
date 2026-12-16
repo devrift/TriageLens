@@ -28,6 +28,9 @@ export interface FaceMeshResult extends FaceTrackingResult {
 export class FaceMeshEngine {
   // Forehead ROI landmark indices: [10, 67, 109, 297, 338, 9]
   public static readonly FOREHEAD_LANDMARKS = [10, 67, 109, 297, 338, 9] as const;
+  // Bilateral malar cheek ROIs (high superficial capillary pulse amplitude for real-world rPPG)
+  public static readonly LEFT_CHEEK_LANDMARKS = [50, 101, 118, 205, 187] as const;
+  public static readonly RIGHT_CHEEK_LANDMARKS = [280, 330, 347, 425, 411] as const;
 
   // Compact 45-point contour/ROI subset for UI face-mesh overlay (zero per-frame heap allocation):
   //   0..35 : Face oval clockwise loop starting at forehead top (10)
@@ -513,6 +516,7 @@ export class FaceMeshEngine {
 
         return {
           foreheadRgb: effectiveRgb,
+          rawForeheadRgb: [rawRgb[0], rawRgb[1], rawRgb[2]],
           luma: effectiveLuma,
           rawLuma,
           lowLightBoostActive: boostActive,
@@ -585,10 +589,35 @@ export class FaceMeshEngine {
       let sumR = 0;
       let sumG = 0;
       let sumB = 0;
+      let skinR = 0;
+      let skinG = 0;
+      let skinB = 0;
+      let skinCount = 0;
       for (let i = 0; i < data.length; i += 4) {
-        sumR += data[i];
-        sumG += data[i + 1];
-        sumB += data[i + 2];
+        const pr = data[i];
+        const pg = data[i + 1];
+        const pb = data[i + 2];
+        sumR += pr;
+        sumG += pg;
+        sumB += pb;
+        // Filter out dark hair/eyebrows, clipped glare highlights, and cool non-skin background corners
+        if (
+          pr < 252 &&
+          pg < 250 &&
+          pb < 248 &&
+          pr + pg + pb > 45 &&
+          pr >= pg * 0.94 &&
+          pr >= pb * 0.98 &&
+          pg <= pr * 1.06
+        ) {
+          skinR += pr;
+          skinG += pg;
+          skinB += pb;
+          skinCount++;
+        }
+      }
+      if (skinCount >= Math.max(8, Math.floor(pixelCount * 0.15))) {
+        return [skinR / skinCount, skinG / skinCount, skinB / skinCount];
       }
       return [sumR / pixelCount, sumG / pixelCount, sumB / pixelCount];
     } catch {
@@ -656,6 +685,7 @@ export class FaceMeshEngine {
 
     return {
       foreheadRgb: [effectiveR, effectiveG, effectiveB],
+      rawForeheadRgb: [meanR, meanG, meanB],
       luma: effectiveLuma,
       rawLuma,
       lowLightBoostActive: boostActive,
@@ -668,27 +698,25 @@ export class FaceMeshEngine {
   }
 
   /**
-   * Extract spatial RGB mean from Forehead ROI bounding box.
-   * Clamped to video boundaries and executed on persistent 64x64 offscreen canvas.
+   * Sample mean skin RGB from a landmark-defined facial region polygon bounding box.
    */
-  public extractForeheadRgb(
+  private extractRegionMeanRgb(
     videoEl: HTMLVideoElement,
     landmarks: NormalizedLandmark[],
+    indices: readonly number[],
     videoWidth: number,
-    videoHeight: number
-  ): [number, number, number] {
-    if (!this.offscreenCanvas || !this.offscreenCtx || videoWidth <= 1 || videoHeight <= 1) {
-      return [0, 0, 0];
-    }
-
+    videoHeight: number,
+    insetXPct: number,
+    insetYPct: number
+  ): [number, number, number] | null {
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let minY = Number.POSITIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
     let validCount = 0;
 
-    for (const idx of FaceMeshEngine.FOREHEAD_LANDMARKS) {
-      const lm = landmarks[idx];
+    for (let i = 0; i < indices.length; i++) {
+      const lm = landmarks[indices[i]];
       if (!lm || !Number.isFinite(lm.x) || !Number.isFinite(lm.y)) continue;
       const px = lm.x * videoWidth;
       const py = lm.y * videoHeight;
@@ -701,13 +729,17 @@ export class FaceMeshEngine {
     }
 
     if (validCount < 3 || maxX <= 0 || maxY <= 0 || minX >= videoWidth || minY >= videoHeight) {
-      return [0, 0, 0];
+      return null;
     }
 
     const rawWidth = Math.max(0, maxX - minX);
     const rawHeight = Math.max(0, maxY - minY);
-    const insetX = rawWidth > 10 ? Math.round(rawWidth * 0.1) : 0;
-    const insetY = rawHeight > 10 ? Math.round(rawHeight * 0.12) : 0;
+    if (rawWidth < 2 || rawHeight < 2) {
+      return null;
+    }
+
+    const insetX = rawWidth > 10 ? Math.round(rawWidth * insetXPct) : 0;
+    const insetY = rawHeight > 10 ? Math.round(rawHeight * insetYPct) : 0;
 
     const clampedMinX = Math.max(0, Math.min(videoWidth - 2, Math.floor(minX + insetX)));
     const clampedMaxX = Math.max(clampedMinX + 2, Math.min(videoWidth, Math.ceil(maxX - insetX)));
@@ -717,7 +749,82 @@ export class FaceMeshEngine {
     const roiWidth = clampedMaxX - clampedMinX;
     const roiHeight = clampedMaxY - clampedMinY;
 
-    return this.sampleRoiMeanRgb(videoEl, clampedMinX, clampedMinY, roiWidth, roiHeight) ?? [0, 0, 0];
+    return this.sampleRoiMeanRgb(videoEl, clampedMinX, clampedMinY, roiWidth, roiHeight);
+  }
+
+  /**
+   * Extract spatial RGB mean across Forehead ROI and bilateral Malar Cheek ROIs.
+   * Clamped to video boundaries and executed on persistent 64x64 offscreen canvas.
+   */
+  public extractForeheadRgb(
+    videoEl: HTMLVideoElement,
+    landmarks: NormalizedLandmark[],
+    videoWidth: number,
+    videoHeight: number
+  ): [number, number, number] {
+    if (!this.offscreenCanvas || !this.offscreenCtx || videoWidth <= 1 || videoHeight <= 1) {
+      return [0, 0, 0];
+    }
+
+    const foreheadRgb = this.extractRegionMeanRgb(
+      videoEl,
+      landmarks,
+      FaceMeshEngine.FOREHEAD_LANDMARKS,
+      videoWidth,
+      videoHeight,
+      0.10,
+      0.12
+    );
+    if (!foreheadRgb) {
+      return [0, 0, 0];
+    }
+
+    const foreheadLuma = 0.299 * foreheadRgb[0] + 0.587 * foreheadRgb[1] + 0.114 * foreheadRgb[2];
+    let weightSum = 0.45;
+    let accumR = foreheadRgb[0] * 0.45;
+    let accumG = foreheadRgb[1] * 0.45;
+    let accumB = foreheadRgb[2] * 0.45;
+
+    // Incorporate malar cheeks when illumination matches forehead cleanly (2-3x stronger rPPG perfusion)
+    const leftCheek = this.extractRegionMeanRgb(
+      videoEl,
+      landmarks,
+      FaceMeshEngine.LEFT_CHEEK_LANDMARKS,
+      videoWidth,
+      videoHeight,
+      0.08,
+      0.08
+    );
+    if (leftCheek) {
+      const luma = 0.299 * leftCheek[0] + 0.587 * leftCheek[1] + 0.114 * leftCheek[2];
+      if (luma > 20 && Math.abs(luma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
+        accumR += leftCheek[0] * 0.275;
+        accumG += leftCheek[1] * 0.275;
+        accumB += leftCheek[2] * 0.275;
+        weightSum += 0.275;
+      }
+    }
+
+    const rightCheek = this.extractRegionMeanRgb(
+      videoEl,
+      landmarks,
+      FaceMeshEngine.RIGHT_CHEEK_LANDMARKS,
+      videoWidth,
+      videoHeight,
+      0.08,
+      0.08
+    );
+    if (rightCheek) {
+      const luma = 0.299 * rightCheek[0] + 0.587 * rightCheek[1] + 0.114 * rightCheek[2];
+      if (luma > 20 && Math.abs(luma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
+        accumR += rightCheek[0] * 0.275;
+        accumG += rightCheek[1] * 0.275;
+        accumB += rightCheek[2] * 0.275;
+        weightSum += 0.275;
+      }
+    }
+
+    return [accumR / weightSum, accumG / weightSum, accumB / weightSum];
   }
 
   /**

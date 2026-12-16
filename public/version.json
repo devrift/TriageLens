@@ -1,14 +1,14 @@
 {
-  "version": "1.2.9",
-  "versionCode": 15,
+  "version": "1.2.10",
+  "versionCode": 16,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.9 Available",
+  "title": "TriageLens v1.2.10 Available",
   "releaseNotes": [
-    "Refined monochrome OLED Liquid Glass visuals with reduced color overload",
-    "Redesigned onboarding into focused 1-card-per-page steps (Welcome, Name, Age, Gender, Guide) with concise copy",
-    "Added directional spring morph animations across onboarding, landing 3D stage, and live scanner cards"
+    "Fixed sub-harmonic halving and slow-start period-doubling traps for high-accuracy 45-180 BPM face & finger telemetry",
+    "Added multi-ROI facial extraction (forehead + bilateral malar cheeks) with skin-locus filtering to reject eyebrows, hair, and glare",
+    "Separated unscaled raw optical RGB from low-light preview exposure gain and hardened server-side API key fallback"
   ]
 }

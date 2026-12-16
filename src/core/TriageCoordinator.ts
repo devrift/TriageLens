@@ -307,6 +307,9 @@ export class TriageCoordinator {
     let r = 0;
     let g = 0;
     let b = 0;
+    let signalR = 0;
+    let signalG = 0;
+    let signalB = 0;
     let isTrackingOrPlacementValid = false;
     let strokeAsymmetry = 0.0;
     let frameHasLandmarks = false;
@@ -330,12 +333,18 @@ export class TriageCoordinator {
             r = faceResult.foreheadRgb[0];
             g = faceResult.foreheadRgb[1];
             b = faceResult.foreheadRgb[2];
+            lightGain = faceResult.lightGain ?? 1.0;
+            const rawRgb =
+              faceResult.rawForeheadRgb ??
+              (lightGain > 1.01 ? [r / lightGain, g / lightGain, b / lightGain] : [r, g, b]);
+            signalR = rawRgb[0];
+            signalG = rawRgb[1];
+            signalB = rawRgb[2];
             strokeAsymmetry = faceResult.asymmetryDelta;
             isTrackingOrPlacementValid = true;
             frameHasLandmarks = Boolean(faceResult.hasLandmarks);
             lowLightBoostActive = Boolean(faceResult.lowLightBoostActive);
-            lightGain = faceResult.lightGain ?? 1.0;
-            unboostedLuma = faceResult.rawLuma ?? (0.299 * r + 0.587 * g + 0.114 * b);
+            unboostedLuma = faceResult.rawLuma ?? (0.299 * signalR + 0.587 * signalG + 0.114 * signalB);
             if (frameHasLandmarks) {
               this.hasDetectedFaceLandmarks = true;
             }
@@ -348,6 +357,9 @@ export class TriageCoordinator {
           r = fingerResult.rgb[0];
           g = fingerResult.rgb[1];
           b = fingerResult.rgb[2];
+          signalR = r;
+          signalG = g;
+          signalB = b;
           unboostedLuma = fingerResult.luma;
           isTrackingOrPlacementValid = fingerResult.isFingerPlaced;
 
@@ -421,8 +433,8 @@ export class TriageCoordinator {
           this.asymmetryScores.push(strokeAsymmetry);
         }
 
-        // Phase-synchronized resampling of R/G/B frame stream onto uniform 30 Hz grid
-        this.rgbResampler.push(now, r, g, b, (uTs, uR, uG, uB) => {
+        // Phase-synchronized resampling of unscaled optical R/G/B stream onto uniform 30 Hz grid
+        this.rgbResampler.push(now, signalR, signalG, signalB, (uTs, uR, uG, uB) => {
           this.processUniformSample(uTs, uR, uG, uB);
         });
       }
@@ -505,7 +517,9 @@ export class TriageCoordinator {
           // Hold calibration countdown until valid face/finger lock is achieved
           this.stateStartTime = now;
         } else if (now - this.stateStartTime >= this.config.calibrationDurationMs) {
-          // Burn-in period (default 2s) completed with valid optical lock
+          // Burn-in period (default 2s) completed with valid optical lock:
+          // clear any calibration filter-settle IBIs while preserving warm filter/POS state
+          this.peakDetector.resetIbiHistory();
           this.transitionTo('ACQUIRING');
         }
       } else if (this.state === 'ACQUIRING') {
