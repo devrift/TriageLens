@@ -29,6 +29,14 @@ export type StressLevel = 'Low' | 'Moderate' | 'Elevated' | 'N/A';
 
 export type VascularToneStatus = 'Supple' | 'Normal' | 'Stiff' | 'N/A';
 
+export type LightingCondition =
+  | 'OPTIMAL'
+  | 'DIM'
+  | 'BACKLIT'
+  | 'UNEVEN_SHADOW'
+  | 'OVEREXPOSED'
+  | 'FLICKER_OR_NOISE';
+
 /**
  * Verified vital sign telemetry payload emitted upon acquisition and analysis.
  */
@@ -48,6 +56,8 @@ export interface VitalsTelemetry {
   vascularTone?: VascularToneStatus;
   coherenceScore?: number;
   hasFacialLandmarks?: boolean;
+  lightingCondition?: LightingCondition;
+  lightingHint?: string;
 }
 
 /**
@@ -63,6 +73,8 @@ export interface LiveTelemetrySnapshot {
   hrvRmssdMs: number | null;
   luma: number;
   isQualityAcceptable: boolean;
+  lightingCondition?: LightingCondition;
+  lightingHint?: string;
 }
 
 /**
@@ -79,6 +91,8 @@ export interface QualityDiagnostic {
   insufficientLuminance?: boolean;
   fingerContactLost?: boolean;
   spectralNoiseHigh?: boolean;
+  lightingCondition?: LightingCondition;
+  lightingHint?: string;
 }
 
 /**
@@ -129,6 +143,8 @@ export interface FaceTrackingResult {
   isTrackingValid: boolean;
   motionDetected: boolean;
   hasLandmarks?: boolean;
+  lightingCondition?: LightingCondition;
+  lightingHint?: string;
 }
 
 /**

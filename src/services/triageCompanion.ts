@@ -101,12 +101,32 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
     heartRateBpm <= 0;
   if (isSqiPoor) {
     severityLevel = 'INVALID';
+    const lightIssue = telemetry.lightingCondition;
+    let causeHint = 'Optical signal-to-noise ratio was insufficient.';
+    let primaryFix = 'Ensure steady lighting without rapid flickering or backlighting.';
+    if (lightIssue === 'BACKLIT') {
+      causeHint = 'Strong backlighting darkened facial skin contrast relative to the background.';
+      primaryFix = 'Turn around so light faces you rather than shining behind your head.';
+    } else if (lightIssue === 'UNEVEN_SHADOW') {
+      causeHint = 'Uneven side lighting cast shadows across one cheek.';
+      primaryFix = 'Face a light source straight-on so both cheeks are lit evenly.';
+    } else if (lightIssue === 'FLICKER_OR_NOISE') {
+      causeHint = 'High-frequency room light flicker or camera brightness hunting disrupted pulse extraction.';
+      primaryFix = 'Step away from flickering LED bulbs or bright screens and hold completely still.';
+    } else if (lightIssue === 'OVEREXPOSED') {
+      causeHint = 'Direct bright glare clipped facial skin channels near white.';
+      primaryFix = 'Step out of harsh direct light or tilt slightly away from lamps.';
+    } else if (lightIssue === 'DIM') {
+      causeHint = 'Low room luminance reduced capillary color contrast.';
+      primaryFix = 'Move into softer bright room light or enable screen fill boost.';
+    }
+
     return {
       summaryText: 'Scan reading has high optical noise. Vitals could not be verified with high confidence.',
-      guidanceText: 'Optical signal-to-noise ratio was insufficient. Please rest comfortably in a well-lit area, keep still, and repeat the scan.',
+      guidanceText: `${causeHint} Please rest comfortably, adjust lighting, keep still, and repeat the scan.`,
       severityLevel,
       actionableAdvice: [
-        'Ensure steady lighting without rapid flickering or backlighting.',
+        primaryFix,
         'Keep head or finger relaxed against the camera without moving.',
         'Repeat the 15-second scan for an accurate reading.',
       ],
@@ -306,11 +326,17 @@ async function queryVercelCompanionProxy(
   const endpoint = getCompanionEndpointUrl();
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 6000);
+  const lightingNote =
+    input.telemetry.lightingCondition && input.telemetry.lightingCondition !== 'OPTIMAL'
+      ? `Optical lighting note: ${input.telemetry.lightingCondition}${input.telemetry.lightingHint ? ` (${input.telemetry.lightingHint})` : ''}`
+      : '';
+  const combinedContext = [input.patientContext, lightingNote].filter(Boolean).join('. ') || undefined;
+
   const payload = {
     mode: input.mode,
     telemetry: buildSanitizedTelemetryPayload(input.telemetry),
     baselineDelta: input.baselineDelta,
-    patientContext: input.patientContext,
+    patientContext: combinedContext,
   };
 
   try {

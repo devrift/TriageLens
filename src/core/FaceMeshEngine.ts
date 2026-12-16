@@ -13,7 +13,7 @@
  */
 
 import { FaceMesh, Results } from '@mediapipe/face_mesh';
-import { FaceTrackingResult, NormalizedLandmark } from '../types/triage';
+import { FaceTrackingResult, LightingCondition, NormalizedLandmark } from '../types/triage';
 
 export interface FaceMeshEngineConfig {
   locateFile?: (file: string) => string;
@@ -93,6 +93,17 @@ export class FaceMeshEngine {
   private lastValidLandmarks: NormalizedLandmark[] | null = null;
   private missedLandmarkFrames: number = 0;
   private consecutiveNoLandmarks: number = 0;
+
+  // Temporal EMA ROI stabilizers (prevent +-1..2 px MediaPipe landmark jitter from shifting crop edges)
+  private readonly smoothForeheadBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, active: false };
+  private readonly smoothLeftCheekBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, active: false };
+  private readonly smoothRightCheekBox = { minX: 0, maxX: 0, minY: 0, maxY: 0, active: false };
+
+  // Optical environment diagnostics (detected from 16x16 scene probe + bilateral cheek illumination)
+  private lastSceneMaxLuma: number = -1;
+  private lastCheekShadowImbalance: number = 0;
+  private lastMediaPipeDispatchAt: number = 0;
+  private lastMediaPipeLatencyMs: number = 0;
 
   // Auto low-light adaptation state (slowly slewed to avoid corrupting 0.75-3.0 Hz rPPG)
   private autoLowLightEnabled: boolean = true;
@@ -227,6 +238,7 @@ export class FaceMeshEngine {
 
     const avgLuma = sumLuma / probePixels;
     const contrastSpan = maxLuma - minLuma;
+    this.lastSceneMaxLuma = maxLuma;
 
     // Never boost pitch-black covered lens (< 15) or well-lit normal scenes
     if (avgLuma < 15 || (avgLuma >= 85 && contrastSpan >= 45)) {
@@ -406,60 +418,77 @@ export class FaceMeshEngine {
       }
 
       if (!this.faceMeshInFlight && !this.isMediaPipeDisabled) {
-        this.isFaceMeshBusy = true;
-        try {
-          const resultsPromise = new Promise<Results>((resolve) => {
-            this.resolveFramePromise = resolve;
-          });
-
-          let sendErrored = false;
-          const mpInput = this.prepareMediaPipeInput(videoEl, videoWidth, videoHeight);
-          const sendPromise = Promise.resolve(this.faceMesh.send({ image: mpInput }))
-            .catch(() => {
-              sendErrored = true;
-            })
-            .finally(() => {
-              if (this.faceMeshInFlight === sendPromise) {
-                this.faceMeshInFlight = null;
-                this.faceMeshInFlightStartedAt = 0;
-              }
+        const shouldDispatchMediaPipe =
+          !this.lastValidLandmarks ||
+          this.lastMediaPipeLatencyMs < 18 ||
+          now - this.lastMediaPipeDispatchAt >= 80;
+        if (shouldDispatchMediaPipe) {
+          this.isFaceMeshBusy = true;
+          this.lastMediaPipeDispatchAt = now;
+          try {
+            const resultsPromise = new Promise<Results>((resolve) => {
+              this.resolveFramePromise = resolve;
             });
-          this.faceMeshInFlight = sendPromise;
-          this.faceMeshInFlightStartedAt = now;
 
-          const sendAction = (async (): Promise<Results | null> => {
-            await sendPromise;
-            if (sendErrored) return null;
-            return await resultsPromise;
-          })();
+            let sendErrored = false;
+            const mpInput = this.prepareMediaPipeInput(videoEl, videoWidth, videoHeight);
+            const sendPromise = Promise.resolve(this.faceMesh.send({ image: mpInput }))
+              .catch(() => {
+                sendErrored = true;
+              })
+              .finally(() => {
+                const doneAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                this.lastMediaPipeLatencyMs = Math.max(0, doneAt - now);
+                if (this.faceMeshInFlight === sendPromise) {
+                  this.faceMeshInFlight = null;
+                  this.faceMeshInFlightStartedAt = 0;
+                }
+              });
+            this.faceMeshInFlight = sendPromise;
+            this.faceMeshInFlightStartedAt = now;
 
-          // Accommodate WASM warmup and mid-range mobile WebView frame latency
-          const timeoutMs = this.hasSucceededOnce ? 350 : 1500;
-          const results = await Promise.race([
-            sendAction,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-          ]);
+            const sendAction = (async (): Promise<Results | null> => {
+              await sendPromise;
+              if (sendErrored) return null;
+              return await resultsPromise;
+            })();
 
-          if (results) {
-            mediaPipeResponded = true;
-            this.consecutiveFailures = 0;
-            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
-              landmarks = results.multiFaceLandmarks[0];
+            // Keep RGB sampling locked at ~30 FPS once face landmarks are acquired instead of blocking on WASM latency
+            const isLockedStream = Boolean(this.lastValidLandmarks && this.hasSucceededOnce);
+            const timeoutMs = isLockedStream ? 18 : (this.hasSucceededOnce ? 350 : 1500);
+            const results = await Promise.race([
+              sendAction,
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+            ]);
+
+            if (results) {
+              mediaPipeResponded = true;
+              this.consecutiveFailures = 0;
+              if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                landmarks = results.multiFaceLandmarks[0];
+              }
+            } else if (!isLockedStream) {
+              this.consecutiveFailures++;
+              if ((sendErrored && this.consecutiveFailures >= 3) || this.consecutiveFailures >= 6) {
+                this.isMediaPipeDisabled = true;
+              }
+            } else if (sendErrored) {
+              this.consecutiveFailures++;
+              if (this.consecutiveFailures >= 3) {
+                this.isMediaPipeDisabled = true;
+              }
             }
-          } else {
+          } catch {
             this.consecutiveFailures++;
-            if ((sendErrored && this.consecutiveFailures >= 3) || this.consecutiveFailures >= 6) {
+            if (this.consecutiveFailures >= 6) {
               this.isMediaPipeDisabled = true;
             }
+          } finally {
+            this.isFaceMeshBusy = false;
+            if (!this.faceMeshInFlight) {
+              this.resolveFramePromise = null;
+            }
           }
-        } catch {
-          this.consecutiveFailures++;
-          if (this.consecutiveFailures >= 6) {
-            this.isMediaPipeDisabled = true;
-          }
-        } finally {
-          this.isFaceMeshBusy = false;
-          this.resolveFramePromise = null;
         }
       }
     }
@@ -514,6 +543,8 @@ export class FaceMeshEngine {
         const asymmetryDelta = FaceMeshEngine.calculateStrokeAsymmetry(landmarks, aspectRatio);
         const overlaySubset = this.populateOverlayLandmarks(landmarks);
 
+        const lightingDiag = this.classifyLightingCondition(rawLuma);
+
         return {
           foreheadRgb: effectiveRgb,
           rawForeheadRgb: [rawRgb[0], rawRgb[1], rawRgb[2]],
@@ -526,6 +557,8 @@ export class FaceMeshEngine {
           motionDetected,
           hasLandmarks: true,
           landmarks: overlaySubset,
+          lightingCondition: lightingDiag.condition,
+          lightingHint: lightingDiag.hint,
         };
       }
 
@@ -683,6 +716,8 @@ export class FaceMeshEngine {
       effectiveR >= effectiveG &&
       skinChromaMargin >= 8;
 
+    const lightingDiag = this.classifyLightingCondition(rawLuma);
+
     return {
       foreheadRgb: [effectiveR, effectiveG, effectiveB],
       rawForeheadRgb: [meanR, meanG, meanB],
@@ -694,11 +729,59 @@ export class FaceMeshEngine {
       isTrackingValid: isSkinLocus,
       motionDetected: false,
       hasLandmarks: false,
+      lightingCondition: lightingDiag.condition,
+      lightingHint: lightingDiag.hint,
     };
   }
 
   /**
-   * Sample mean skin RGB from a landmark-defined facial region polygon bounding box.
+   * Classify ambient lighting quality even when visual preview looks acceptable,
+   * detecting backlighting, side-shadow asymmetry, highlight clipping, or dim contrast.
+   */
+  public classifyLightingCondition(rawLuma: number): { condition: LightingCondition; hint: string } {
+    if (rawLuma > 228) {
+      return {
+        condition: 'OVEREXPOSED',
+        hint: 'Bright glare on skin — tilt away from direct light',
+      };
+    }
+    if (rawLuma < 45) {
+      return {
+        condition: 'DIM',
+        hint: 'Low room light — auto-boost active; face a soft light',
+      };
+    }
+    if (
+      this.lastSceneMaxLuma >= 185 &&
+      rawLuma < 96 &&
+      this.lastSceneMaxLuma - rawLuma >= 95
+    ) {
+      return {
+        condition: 'BACKLIT',
+        hint: 'Backlight detected — avoid bright windows behind you',
+      };
+    }
+    if (this.lastCheekShadowImbalance > 0.30) {
+      return {
+        condition: 'UNEVEN_SHADOW',
+        hint: 'Uneven side shadow — face light source straight-on',
+      };
+    }
+    if (rawLuma < 72) {
+      return {
+        condition: 'DIM',
+        hint: 'Slightly dim — screen auto-fill active',
+      };
+    }
+    return {
+      condition: 'OPTIMAL',
+      hint: 'Lighting even & well-exposed',
+    };
+  }
+
+  /**
+   * Sample mean skin RGB from a landmark-defined facial region polygon bounding box,
+   * using temporal EMA box stabilization to prevent 1-2px landmark jitter from adding gradient noise.
    */
   private extractRegionMeanRgb(
     videoEl: HTMLVideoElement,
@@ -707,7 +790,8 @@ export class FaceMeshEngine {
     videoWidth: number,
     videoHeight: number,
     insetXPct: number,
-    insetYPct: number
+    insetYPct: number,
+    smoothBox?: { minX: number; maxX: number; minY: number; maxY: number; active: boolean }
   ): [number, number, number] | null {
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
@@ -738,8 +822,32 @@ export class FaceMeshEngine {
       return null;
     }
 
-    const insetX = rawWidth > 10 ? Math.round(rawWidth * insetXPct) : 0;
-    const insetY = rawHeight > 10 ? Math.round(rawHeight * insetYPct) : 0;
+    if (smoothBox) {
+      const cxPrev = 0.5 * (smoothBox.minX + smoothBox.maxX);
+      const cyPrev = 0.5 * (smoothBox.minY + smoothBox.maxY);
+      const cxCurr = 0.5 * (minX + maxX);
+      const cyCurr = 0.5 * (minY + maxY);
+      const shift = Math.hypot(cxCurr - cxPrev, cyCurr - cyPrev);
+      const isMinorJitter = smoothBox.active && shift <= Math.max(8, videoWidth * 0.025);
+      const alpha = isMinorJitter ? 0.18 : 1.0;
+
+      if (alpha < 1.0) {
+        minX = smoothBox.minX + alpha * (minX - smoothBox.minX);
+        maxX = smoothBox.maxX + alpha * (maxX - smoothBox.maxX);
+        minY = smoothBox.minY + alpha * (minY - smoothBox.minY);
+        maxY = smoothBox.maxY + alpha * (maxY - smoothBox.maxY);
+      }
+      smoothBox.minX = minX;
+      smoothBox.maxX = maxX;
+      smoothBox.minY = minY;
+      smoothBox.maxY = maxY;
+      smoothBox.active = true;
+    }
+
+    const smWidth = Math.max(0, maxX - minX);
+    const smHeight = Math.max(0, maxY - minY);
+    const insetX = smWidth > 10 ? Math.round(smWidth * insetXPct) : 0;
+    const insetY = smHeight > 10 ? Math.round(smHeight * insetYPct) : 0;
 
     const clampedMinX = Math.max(0, Math.min(videoWidth - 2, Math.floor(minX + insetX)));
     const clampedMaxX = Math.max(clampedMinX + 2, Math.min(videoWidth, Math.ceil(maxX - insetX)));
@@ -754,7 +862,7 @@ export class FaceMeshEngine {
 
   /**
    * Extract spatial RGB mean across Forehead ROI and bilateral Malar Cheek ROIs.
-   * Clamped to video boundaries and executed on persistent 64x64 offscreen canvas.
+   * Automatically tracks left/right cheek shadow imbalance and drops shadowed regions.
    */
   public extractForeheadRgb(
     videoEl: HTMLVideoElement,
@@ -773,7 +881,8 @@ export class FaceMeshEngine {
       videoWidth,
       videoHeight,
       0.10,
-      0.12
+      0.12,
+      this.smoothForeheadBox
     );
     if (!foreheadRgb) {
       return [0, 0, 0];
@@ -793,11 +902,13 @@ export class FaceMeshEngine {
       videoWidth,
       videoHeight,
       0.08,
-      0.08
+      0.08,
+      this.smoothLeftCheekBox
     );
+    let leftLuma = -1;
     if (leftCheek) {
-      const luma = 0.299 * leftCheek[0] + 0.587 * leftCheek[1] + 0.114 * leftCheek[2];
-      if (luma > 20 && Math.abs(luma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
+      leftLuma = 0.299 * leftCheek[0] + 0.587 * leftCheek[1] + 0.114 * leftCheek[2];
+      if (leftLuma > 20 && Math.abs(leftLuma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
         accumR += leftCheek[0] * 0.275;
         accumG += leftCheek[1] * 0.275;
         accumB += leftCheek[2] * 0.275;
@@ -812,16 +923,24 @@ export class FaceMeshEngine {
       videoWidth,
       videoHeight,
       0.08,
-      0.08
+      0.08,
+      this.smoothRightCheekBox
     );
+    let rightLuma = -1;
     if (rightCheek) {
-      const luma = 0.299 * rightCheek[0] + 0.587 * rightCheek[1] + 0.114 * rightCheek[2];
-      if (luma > 20 && Math.abs(luma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
+      rightLuma = 0.299 * rightCheek[0] + 0.587 * rightCheek[1] + 0.114 * rightCheek[2];
+      if (rightLuma > 20 && Math.abs(rightLuma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
         accumR += rightCheek[0] * 0.275;
         accumG += rightCheek[1] * 0.275;
         accumB += rightCheek[2] * 0.275;
         weightSum += 0.275;
       }
+    }
+
+    if (leftLuma > 10 && rightLuma > 10) {
+      this.lastCheekShadowImbalance = Math.abs(leftLuma - rightLuma) / Math.max(leftLuma, rightLuma);
+    } else {
+      this.lastCheekShadowImbalance = 0;
     }
 
     return [accumR / weightSum, accumG / weightSum, accumB / weightSum];
@@ -1056,5 +1175,12 @@ export class FaceMeshEngine {
     this.smoothedGain = 1.0;
     this.hasInitialGain = false;
     this.lastLutGain = -1;
+    this.smoothForeheadBox.active = false;
+    this.smoothLeftCheekBox.active = false;
+    this.smoothRightCheekBox.active = false;
+    this.lastSceneMaxLuma = -1;
+    this.lastCheekShadowImbalance = 0;
+    this.lastMediaPipeDispatchAt = 0;
+    this.lastMediaPipeLatencyMs = 0;
   }
 }

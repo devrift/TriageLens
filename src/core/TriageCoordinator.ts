@@ -13,6 +13,7 @@
 
 import {
   CoordinatorConfig,
+  LightingCondition,
   LiveTelemetrySnapshot,
   PulseRhythmStatus,
   QualityDiagnostic,
@@ -91,9 +92,10 @@ export class TriageCoordinator {
   private hasDetectedFaceLandmarks: boolean = false;
   private latestRawSample: number = 0;
   private latestFilteredSample: number = 0;
-  private hasAttemptedExposureBoost: boolean = false;
   private hasAttemptedWhiteoutReduce: boolean = false;
   private hasDisabledTorchForWhiteout: boolean = false;
+  private hasLockedCameraAe: boolean = false;
+  private lastExposureAdjustTime: number = 0;
   private whiteoutStartTimestamp: number = 0;
   private lastTorchActionTime: number = 0;
   private lastHardwareAdjustTime: number = 0;
@@ -101,11 +103,14 @@ export class TriageCoordinator {
   private uniformSampleCount: number = 0;
   private lastEvaluatedSampleCount: number = -1;
   private lastSqiEvalTime: number = 0;
-  private cachedSqiEval: { sqi: number; snrDb: number; peakFreqHz: number } = {
+  private cachedSqiEval: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } = {
     sqi: 0.0,
     snrDb: -99.0,
     peakFreqHz: 0.0,
+    flickerDetected: false,
   };
+  private lastLightingCondition: LightingCondition = 'OPTIMAL';
+  private lastLightingHint: string = 'Lighting even & well-exposed';
   private autoLowLightBoost: boolean = true;
 
   // Callbacks
@@ -271,9 +276,10 @@ export class TriageCoordinator {
     this.latestFilteredSample = 0;
     this.lastQualityFailureTimestamp = 0;
     this.lastLiveTelemetryEmitTime = 0;
-    this.hasAttemptedExposureBoost = false;
     this.hasAttemptedWhiteoutReduce = false;
     this.hasDisabledTorchForWhiteout = false;
+    this.hasLockedCameraAe = false;
+    this.lastExposureAdjustTime = 0;
     this.whiteoutStartTimestamp = 0;
     this.lastTorchActionTime = 0;
     this.lastHardwareAdjustTime = 0;
@@ -281,7 +287,9 @@ export class TriageCoordinator {
     this.uniformSampleCount = 0;
     this.lastEvaluatedSampleCount = -1;
     this.lastSqiEvalTime = 0;
-    this.cachedSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
+    this.cachedSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
+    this.lastLightingCondition = 'OPTIMAL';
+    this.lastLightingHint = 'Lighting even & well-exposed';
   }
 
   private scheduleNextFrame(): void {
@@ -345,6 +353,12 @@ export class TriageCoordinator {
             frameHasLandmarks = Boolean(faceResult.hasLandmarks);
             lowLightBoostActive = Boolean(faceResult.lowLightBoostActive);
             unboostedLuma = faceResult.rawLuma ?? (0.299 * signalR + 0.587 * signalG + 0.114 * signalB);
+            if (faceResult.lightingCondition) {
+              this.lastLightingCondition = faceResult.lightingCondition;
+            }
+            if (faceResult.lightingHint) {
+              this.lastLightingHint = faceResult.lightingHint;
+            }
             if (frameHasLandmarks) {
               this.hasDetectedFaceLandmarks = true;
             }
@@ -410,17 +424,17 @@ export class TriageCoordinator {
           : bt601Luma;
       const rawLuma = unboostedLuma > 0 ? unboostedLuma : effectiveLuma;
 
-      // Trigger one-time hardware exposure compensation boost in dim ambient scenes
+      // Closed-loop hardware exposure adjustment in dim or overexposed scenes (stops AE oscillation)
       if (
+        this.mode === 'face' &&
         this.autoLowLightBoost &&
-        !this.hasAttemptedExposureBoost &&
         isTrackingOrPlacementValid &&
-        rawLuma >= 15 &&
-        rawLuma < this.config.minLumaThreshold
+        (rawLuma < 88 || rawLuma > 225) &&
+        now - this.lastExposureAdjustTime >= 1100
       ) {
-        this.hasAttemptedExposureBoost = true;
+        this.lastExposureAdjustTime = now;
         this.lastHardwareAdjustTime = now;
-        this.cameraManager.applyLowLightExposureBoost(0.7).catch(() => {});
+        this.cameraManager.adjustAdaptiveExposure(rawLuma).catch(() => {});
       }
 
       const insufficientLuminance = effectiveLuma < this.config.minLumaThreshold;
@@ -475,6 +489,17 @@ export class TriageCoordinator {
 
       const isAcceptable = failureReason === undefined;
 
+      const effectiveLightingCondition: LightingCondition =
+        this.mode === 'face' && sqiResult.flickerDetected && this.lastLightingCondition === 'OPTIMAL'
+          ? 'FLICKER_OR_NOISE'
+          : this.lastLightingCondition;
+      const effectiveLightingHint: string =
+        effectiveLightingCondition === 'FLICKER_OR_NOISE'
+          ? 'Light flicker detected — step away from flickering LED/TV light'
+          : this.lastLightingHint;
+      this.lastLightingCondition = effectiveLightingCondition;
+      this.lastLightingHint = effectiveLightingHint;
+
       const diagnostic: QualityDiagnostic = {
         isAcceptable,
         reason: failureReason,
@@ -486,6 +511,8 @@ export class TriageCoordinator {
         insufficientLuminance,
         fingerContactLost,
         spectralNoiseHigh,
+        lightingCondition: this.mode === 'face' ? effectiveLightingCondition : undefined,
+        lightingHint: this.mode === 'face' ? effectiveLightingHint : undefined,
       };
 
       this.onQualityDiagnostic?.(diagnostic);
@@ -520,6 +547,10 @@ export class TriageCoordinator {
           // Burn-in period (default 2s) completed with valid optical lock:
           // clear any calibration filter-settle IBIs while preserving warm filter/POS state
           this.peakDetector.resetIbiHistory();
+          if (this.mode === 'face' && !this.hasLockedCameraAe) {
+            this.hasLockedCameraAe = true;
+            this.cameraManager.stabilizeCameraExposureAndWb().catch(() => {});
+          }
           this.transitionTo('ACQUIRING');
         }
       } else if (this.state === 'ACQUIRING') {
@@ -623,6 +654,8 @@ export class TriageCoordinator {
       hrvRmssdMs: rhythm.hrvRmssdMs,
       luma: rawLuma,
       isQualityAcceptable: true,
+      lightingCondition: this.mode === 'face' ? this.lastLightingCondition : undefined,
+      lightingHint: this.mode === 'face' ? this.lastLightingHint : undefined,
     });
   }
 
@@ -743,6 +776,8 @@ export class TriageCoordinator {
       vascularTone: morphology.vascularTone,
       coherenceScore: morphology.coherenceScore,
       hasFacialLandmarks: this.hasDetectedFaceLandmarks,
+      lightingCondition: this.mode === 'face' ? this.lastLightingCondition : undefined,
+      lightingHint: this.mode === 'face' ? this.lastLightingHint : undefined,
     };
 
     this.transitionTo('COMPLETE');

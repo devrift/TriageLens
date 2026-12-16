@@ -638,8 +638,8 @@ export class PlaneOrthogonalToSkin {
     const sigmaS1 = Math.sqrt(varS1 / currentCount);
     const sigmaS2 = Math.sqrt(varS2 / currentCount);
 
-    // 4. Tuning ratio alpha (guarded against zero-variance flat signals and degenerate spikes)
-    const alpha = sigmaS2 > 1e-6 ? Math.min(10.0, sigmaS1 / (sigmaS2 + 1e-6)) : 0.0;
+    // 4. Tuning ratio alpha (capped at 3.2 so dim tungsten/quantized B-channel doesn't amplify intensity noise)
+    const alpha = sigmaS2 > 1e-6 ? Math.min(3.2, sigmaS1 / (sigmaS2 + 1e-6)) : 0.0;
 
     // 5. Pulsatile signal for latest sample
     const latestIdx = currentCount - 1;
@@ -1087,7 +1087,7 @@ export class SignalQualityIndex {
     startOffsetFromHead: number,
     len: number,
     fs: number
-  ): { sqi: number; snrDb: number; peakFreqHz: number } {
+  ): { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } {
     const cap = SignalQualityIndex.MAX_HISTORY;
     const N = SignalQualityIndex.PAD_FFT_SIZE;
 
@@ -1294,6 +1294,7 @@ export class SignalQualityIndex {
     // 5. Integrate signal band power: fundamental [fCardiac - 0.30, +0.30] and 1st harmonic [2*fCardiac - 0.30, +0.30]
     let pSignal = 0.0;
     let pTotal = 0.0;
+    let pFlicker = 0.0;
     const fHarmonic = 2.0 * fCardiac;
 
     for (let k = 0; k < halfN; k++) {
@@ -1306,21 +1307,25 @@ export class SignalQualityIndex {
 
       if (Math.abs(freq - fCardiac) <= 0.30 || Math.abs(freq - fHarmonic) <= 0.30) {
         pSignal += p;
+      } else if (freq >= 3.25 && freq <= 5.0) {
+        pFlicker += p;
       }
     }
 
     if (pTotal <= 1e-12) {
-      return { sqi: 0.0, snrDb: -99.0, peakFreqHz: fCardiac };
+      return { sqi: 0.0, snrDb: -99.0, peakFreqHz: fCardiac, flickerDetected: false };
     }
 
     const sqi = Math.min(1.0, Math.max(0.0, pSignal / pTotal));
     const pNoise = Math.max(0.0, pTotal - pSignal);
     const snrDb = 10.0 * Math.log10((pSignal + 1e-12) / (pNoise + 1e-12));
+    const flickerDetected = sqi < 0.65 && pFlicker / pTotal > 0.34;
 
     return {
       sqi: Number.isFinite(sqi) ? sqi : 0.0,
       snrDb: Number.isFinite(snrDb) ? snrDb : -99.0,
       peakFreqHz: fCardiac,
+      flickerDetected,
     };
   }
 
@@ -1332,10 +1337,10 @@ export class SignalQualityIndex {
    *
    * @param fs Sampling rate in Hz (default: 30.0)
    */
-  public evaluate(fs: number = 30.0): { sqi: number; snrDb: number; peakFreqHz: number } {
+  public evaluate(fs: number = 30.0): { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } {
     const safeFs = Number.isFinite(fs) && fs > 0.0 ? fs : 30.0;
     if (this.count < SignalQualityIndex.FFT_SIZE) {
-      return { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0 };
+      return { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
     }
 
     const recentEval = this.evaluateSlice(

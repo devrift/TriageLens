@@ -1,14 +1,14 @@
 {
-  "version": "1.2.10",
-  "versionCode": 16,
+  "version": "1.2.11",
+  "versionCode": 17,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.10 Available",
+  "title": "TriageLens v1.2.11 Available",
   "releaseNotes": [
-    "Fixed sub-harmonic halving and slow-start period-doubling traps for high-accuracy 45-180 BPM face & finger telemetry",
-    "Added multi-ROI facial extraction (forehead + bilateral malar cheeks) with skin-locus filtering to reject eyebrows, hair, and glare",
-    "Separated unscaled raw optical RGB from low-light preview exposure gain and hardened server-side API key fallback"
+    "Stabilized MediaPipe ROI bounding boxes (eliminates +-2px landmark crop jitter) and moved landmark inference to background so sampling runs at true 30 FPS",
+    "Added closed-loop camera exposure adaptation, AE/AWB locking, and hysteresis screen-fill latch to prevent brightness oscillation",
+    "Added real-time optical lighting diagnosis (Backlit, Uneven Shadow, Flicker, Dim, Overexposed) wired into live HUD & AI companion guidance, plus APK ZIP validation on update"
   ]
 }

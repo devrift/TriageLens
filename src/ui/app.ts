@@ -186,6 +186,7 @@ class TriageAppUI {
   private waveformAnimId: number | null = null;
   private scanStartPerfTime: number = 0;
   private isSpeaking: boolean = false;
+  private isScreenFillLatched: boolean = false;
 
   constructor() {
     this.coordinator = new TriageCoordinator({
@@ -1491,6 +1492,7 @@ class TriageAppUI {
   private handleStateChange(state: TriageState): void {
     switch (state) {
       case 'IDLE':
+        this.isScreenFillLatched = false;
         this.setIdleStateDisplay();
         break;
       case 'STARTING':
@@ -1538,6 +1540,7 @@ class TriageAppUI {
         this.stopBreathPacer();
         this.pulseIconEl?.classList.remove('heart-pulse');
         this.hasActiveSignalSamples = false;
+        this.isScreenFillLatched = false;
         break;
       case 'FAILED':
         this.qualityTextEl.textContent = 'Poor Signal / Adjust Position';
@@ -1554,6 +1557,7 @@ class TriageAppUI {
         this.stopBreathPacer();
         this.resetMetricsOnlyToNA();
         this.hasActiveSignalSamples = false;
+        this.isScreenFillLatched = false;
         this.waveformPoints.length = 0;
         break;
     }
@@ -1581,13 +1585,23 @@ class TriageAppUI {
   private handleQualityDiagnostic(diag: QualityDiagnostic): void {
     const state = this.coordinator.getState();
 
-    // Auto low-light screen fill aura when room lighting is dim in Face mode
-    const shouldGlowFill =
+    // Auto low-light screen fill aura with hysteresis latch (prevents brightness oscillation on the face)
+    const rawLum = diag.rawLuma ?? diag.luma;
+    const isActiveFaceScan =
       this.isAutoLightEnabled &&
       this.currentMode === 'face' &&
-      this.coordinator.isScanRunning() &&
-      (Boolean(diag.lowLightBoostActive) ||
-        (diag.rawLuma !== undefined && diag.rawLuma >= 12 && diag.rawLuma < 65));
+      this.coordinator.isScanRunning();
+    if (!isActiveFaceScan) {
+      this.isScreenFillLatched = false;
+    } else if (!this.isScreenFillLatched) {
+      if (Boolean(diag.lowLightBoostActive) || (rawLum >= 12 && rawLum < 72)) {
+        this.isScreenFillLatched = true;
+      }
+    } else if (rawLum > 135 && !diag.lowLightBoostActive) {
+      this.isScreenFillLatched = false;
+    }
+
+    const shouldGlowFill = this.isScreenFillLatched;
     this.cameraPillFrame.classList.toggle('low-light-fill', shouldGlowFill);
     document.getElementById('app-shell')?.classList.toggle('low-light-screen-assist', shouldGlowFill);
     if (this.lowLightBadge) {
@@ -1598,15 +1612,26 @@ class TriageAppUI {
     if (diag.isAcceptable) {
       this.clearQualityDropTimer();
       this.isCalculationFrozen = false;
-      this.statusDotEl.className = 'status-dot';
+      this.statusDotEl.className =
+        diag.lightingCondition && diag.lightingCondition !== 'OPTIMAL' && diag.lightingCondition !== 'DIM'
+          ? 'status-dot warning'
+          : 'status-dot';
       if (state === 'CALIBRATING') {
-        this.qualityTextEl.textContent = diag.lowLightBoostActive
-          ? 'Low-Light Boost Active'
-          : 'Signal: Calibrating';
+        if (diag.lightingCondition && diag.lightingCondition !== 'OPTIMAL' && diag.lightingHint) {
+          this.qualityTextEl.textContent = diag.lightingHint;
+        } else {
+          this.qualityTextEl.textContent = diag.lowLightBoostActive
+            ? 'Low-Light Boost Active'
+            : 'Signal: Calibrating';
+        }
       } else if (state === 'ACQUIRING') {
-        this.qualityTextEl.textContent = diag.lowLightBoostActive
-          ? 'Auto-Light Active'
-          : 'Signal: Acceptable';
+        if (diag.lightingCondition === 'BACKLIT' || diag.lightingCondition === 'UNEVEN_SHADOW' || diag.lightingCondition === 'OVEREXPOSED' || diag.lightingCondition === 'FLICKER_OR_NOISE') {
+          this.qualityTextEl.textContent = diag.lightingHint ?? 'Adjust Lighting for Best Accuracy';
+        } else {
+          this.qualityTextEl.textContent = diag.lowLightBoostActive
+            ? 'Auto-Light Active'
+            : 'Signal: Acceptable';
+        }
       }
       return;
     }

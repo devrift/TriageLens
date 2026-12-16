@@ -695,6 +695,85 @@ export class CameraStreamManager {
   }
 
   /**
+   * Closed-loop hardware exposure adjustment for Face rPPG:
+   * raises EV incrementally in dim rooms and pulls down overexposed highlights.
+   */
+  public async adjustAdaptiveExposure(rawLuma: number): Promise<boolean> {
+    if (!this.currentStream) return false;
+    const track = this.currentStream.getVideoTracks()[0];
+    if (
+      !track ||
+      track.readyState === 'ended' ||
+      typeof track.getCapabilities !== 'function' ||
+      typeof track.applyConstraints !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      const caps = track.getCapabilities() as any;
+      if (!caps || !caps.exposureCompensation || typeof caps.exposureCompensation.max !== 'number') {
+        return false;
+      }
+      const settings = typeof track.getSettings === 'function' ? (track.getSettings() as any) : {};
+      const currentEv = typeof settings?.exposureCompensation === 'number' ? settings.exposureCompensation : 0;
+      const maxEv = caps.exposureCompensation.max;
+      const minEv = typeof caps.exposureCompensation.min === 'number' ? caps.exposureCompensation.min : 0;
+
+      let desiredEv = currentEv;
+      if (rawLuma < 55 && maxEv > 0) {
+        desiredEv = Math.min(maxEv, Math.max(currentEv + maxEv * 0.35, maxEv * 0.75));
+      } else if (rawLuma < 90 && maxEv > 0) {
+        desiredEv = Math.min(maxEv, Math.max(currentEv + maxEv * 0.20, maxEv * 0.45));
+      } else if (rawLuma > 225 && minEv < 0) {
+        desiredEv = Math.max(minEv, currentEv - Math.abs(minEv) * 0.30);
+      } else {
+        return false;
+      }
+
+      const snapped = this.snapExposureCompensation(caps, desiredEv);
+      if (snapped === null || Math.abs(snapped - currentEv) < 0.05) return false;
+      await track.applyConstraints({
+        advanced: [{ exposureCompensation: snapped } as any],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Attempt to lock camera auto-exposure & white-balance after calibration settles,
+   * preventing continuous AE/AWB hunting from injecting ~0.5-1.2 Hz brightness waves.
+   */
+  public async stabilizeCameraExposureAndWb(): Promise<boolean> {
+    if (!this.currentStream) return false;
+    const track = this.currentStream.getVideoTracks()[0];
+    if (
+      !track ||
+      track.readyState === 'ended' ||
+      typeof track.getCapabilities !== 'function' ||
+      typeof track.applyConstraints !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      const caps = track.getCapabilities() as any;
+      const advanced: Record<string, unknown>[] = [];
+      if (Array.isArray(caps?.exposureMode) && caps.exposureMode.includes('manual')) {
+        advanced.push({ exposureMode: 'manual' });
+      }
+      if (Array.isArray(caps?.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) {
+        advanced.push({ whiteBalanceMode: 'manual' });
+      }
+      if (advanced.length === 0) return false;
+      await track.applyConstraints({ advanced: advanced as any });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Stop active camera stream, invalidate pending acquisitions, release tracks, and detach video element.
    */
   public stopStream(videoEl?: HTMLVideoElement): void {

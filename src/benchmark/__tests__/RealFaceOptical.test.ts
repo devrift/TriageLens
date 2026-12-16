@@ -429,4 +429,96 @@ describe('Real-World FaceMesh & Camera Artifact Stress Verification', () => {
       (globalThis as any).performance = originalPerf;
     }
   });
+
+  it('classifies subtle optical lighting hazards (BACKLIT, UNEVEN_SHADOW, FLICKER_OR_NOISE) and stabilizes +-2px landmark jitter', () => {
+    const engine = new FaceMeshEngine();
+
+    // 1. Lighting condition classifier verification
+    (engine as any).lastSceneMaxLuma = 220;
+    (engine as any).lastCheekShadowImbalance = 0.05;
+    expect(engine.classifyLightingCondition(80).condition).toBe('BACKLIT');
+
+    (engine as any).lastSceneMaxLuma = 140;
+    (engine as any).lastCheekShadowImbalance = 0.36;
+    expect(engine.classifyLightingCondition(125).condition).toBe('UNEVEN_SHADOW');
+
+    (engine as any).lastCheekShadowImbalance = 0.04;
+    expect(engine.classifyLightingCondition(235).condition).toBe('OVEREXPOSED');
+    expect(engine.classifyLightingCondition(40).condition).toBe('DIM');
+    expect(engine.classifyLightingCondition(135).condition).toBe('OPTIMAL');
+
+    // 2. High-frequency flicker detection in SQI (e.g. 4.2 Hz LED PWM beat noise masking cardiac)
+    const sqi = new SignalQualityIndex();
+    for (let i = 0; i < 256; i++) {
+      const t = i / 30.0;
+      const sig = 0.35 * Math.sin(2 * Math.PI * 1.35 * t) + 0.9 * Math.sin(2 * Math.PI * 4.2 * t);
+      sqi.push(sig);
+    }
+    const evalRes = sqi.evaluate(30.0);
+    expect(evalRes.flickerDetected).toBe(true);
+
+    // 3. ROI smoothing rejects +-2.5px MediaPipe jitter on shaded skin gradients
+    const pos = new PlaneOrthogonalToSkin();
+    const bandpass = BiquadFilter.createButterworthBandpass30Hz();
+    const peak = new PeakDetector();
+    const s2 = new SignalQualityIndex();
+    const w = 160;
+    const h = 120;
+    const shadedFrame = new Uint8ClampedArray(w * h * 4);
+    (engine as any).offscreenCanvas = { width: 64, height: 64 };
+    (engine as any).offscreenCtx = {
+      drawImage: (_v: any, sx: number, sy: number, sw: number, sh: number) => {
+        (engine as any)._roi = { sx, sy, sw, sh };
+      },
+      getImageData: (_x: number, _y: number, rw: number, rh: number) => {
+        const roi = (engine as any)._roi;
+        const out = new Uint8ClampedArray(rw * rh * 4);
+        for (let py = 0; py < rh; py++) {
+          const sy = Math.min(h - 1, Math.max(0, Math.floor(roi.sy + (py / rh) * roi.sh)));
+          for (let px = 0; px < rw; px++) {
+            const sx = Math.min(w - 1, Math.max(0, Math.floor(roi.sx + (px / rw) * roi.sw)));
+            const sOff = (sy * w + sx) * 4;
+            const dOff = (py * rw + px) * 4;
+            out[dOff] = shadedFrame[sOff];
+            out[dOff + 1] = shadedFrame[sOff + 1];
+            out[dOff + 2] = shadedFrame[sOff + 2];
+            out[dOff + 3] = 255;
+          }
+        }
+        return { data: out };
+      },
+    };
+
+    const video = { readyState: 4, videoWidth: w, videoHeight: h } as HTMLVideoElement;
+    for (let f = 0; f < 450; f++) {
+      const t = f / 30.0;
+      const pulse = Math.sin(2 * Math.PI * (93.0 / 60.0) * t);
+      // Strong vertical facial shading gradient across forehead + cheeks + +-2.2px MediaPipe landmark jitter @ 0.85 Hz
+      const jitterX = 0.012 * Math.sin(2 * Math.PI * 0.85 * t + f * 0.7);
+      const jitterY = 0.012 * Math.cos(2 * Math.PI * 0.85 * t + f * 1.1);
+      const lms = buildAnatomicalLandmarks(jitterX, jitterY);
+
+      for (let py = 0; py < h; py++) {
+        const shade = (py / h) * 35; // 35-level vertical lighting gradient across face!
+        for (let px = 0; px < w; px++) {
+          const off = (py * w + px) * 4;
+          shadedFrame[off] = Math.round(Math.min(248, 172 - shade + 0.4 * pulse));
+          shadedFrame[off + 1] = Math.round(Math.min(248, 130 - shade - 1.2 * pulse));
+          shadedFrame[off + 2] = Math.round(Math.min(248, 108 - shade + 0.2 * pulse));
+          shadedFrame[off + 3] = 255;
+        }
+      }
+
+      const rgb = engine.extractForeheadRgb(video, lms, w, h);
+      const pv = pos.process(rgb[0], rgb[1], rgb[2]);
+      const fv = bandpass.process(pv);
+      s2.push(fv);
+      peak.process(t * 1000, fv);
+    }
+
+    const rSq = s2.evaluate(30.0);
+    const est = fuseHeartRateEstimates(peak.getCurrentBpm(), rSq.peakFreqHz * 60.0, rSq.sqi, peak.getIbiStats());
+    expect(Math.abs(est - 93.0)).toBeLessThan(1.5);
+    engine.destroy();
+  });
 });
