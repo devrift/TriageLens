@@ -1,16 +1,16 @@
 {
-  "version": "1.2.19",
-  "versionCode": 25,
+  "version": "1.2.20",
+  "versionCode": 26,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.19 Available",
+  "title": "TriageLens v1.2.20 Available",
   "releaseNotes": [
-    "Face guard: the face mesh now checks the pixels under it. A finger, hand, red object or wall is rejected, the mesh disappears, and no pulse is shown. The old mesh is no longer reused",
-    "Cleaner face mesh: smooth face outline, eyes, brows, lips and nose. Numbered nerve badges 1-5 match the numbered chips in the Facial Nerve Map strip. Labels are no longer mirrored",
-    "Stricter pulse gating: live BPM only appears after strong signal quality and steady beats. Weak signals show Gathering... or N/A instead of a random number",
-    "New Python rPPG engine in the python folder (POS, CHROM, green channel, SQI, HR, HRV and breathing rate) for recorded videos and a local HTTP bridge. The JavaScript engine stays the live in-app path",
-    "Keeps the v1.2.18 facial nerve map and face angle guidance"
+    "New CHROM method: face scans now run POS, green-red difference and CHROM green-channel analysis together, plus forehead backups. The channel with the best signal quality is picked automatically",
+    "Optional VitalLens Cloud mode in Settings: paste your own free API key from rouast.com/api and turn it on. Face scans then send 40x40 pixelated face and chest frames to Rouast Labs and use the trained VitalLens model for heart rate, breathing and HRV. Off by default. Falls back to local rPPG if the cloud fails",
+    "The quality badge and shared report show when VitalLens was used, and the report notes when the cloud was skipped",
+    "Note: the accurate VitalLens model runs only on Rouast Labs servers and cannot be copied into the app. The open client code is MIT, but its local pulse methods were removed",
+    "Keeps the v1.2.19 face guard, smooth mesh, numbered nerve map and pulse gating"
   ]
 }

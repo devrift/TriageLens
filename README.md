@@ -18,8 +18,9 @@
 
 1. **Contactless Facial rPPG (Remote Photoplethysmography):**
    - Forehead region-of-interest (ROI) extraction clamped safely across varied face shapes.
-   - Plane-Orthogonal-to-Skin (**POS**) chrominance projection algorithm.
-   - Real-time pulse signal decomposition without pixel or numerical data leaving the device.
+   - Plane-Orthogonal-to-Skin (**POS**), **CHROM** (Chrominance) and green-red differential (**GR**) methods run in parallel, plus forehead-only POS/GR backups. The channel with the best live signal quality is selected automatically.
+   - Real-time pulse signal decomposition without pixel or numerical data leaving the device, unless the optional **VitalLens Cloud** mode is turned on.
+   - Optional VitalLens Cloud mode (off by default, Settings): with your own API key, 40x40 pixelated face and chest frames are sent to Rouast Labs and the trained VitalLens model estimates heart rate, breathing rate and HRV. Falls back to local rPPG if the cloud fails.
 
 2. **FAST Bilateral Facial Stroke Asymmetry Screening:**
    - 468-point 3D facial landmark mesh tracking.
@@ -84,6 +85,18 @@ npm run build
 
 ---
 
+
+## ☁️ VitalLens Cloud Mode (Optional)
+
+The accurate VitalLens deep model runs only on Rouast Labs servers. The open
+`vitallens.js` client is MIT licensed, but its local POS/CHROM/green methods were
+removed; it is a client for the cloud API. TriageLens keeps local rPPG as the
+default and offers VitalLens Cloud as an optional face-scan mode in Settings:
+
+- Get a free API key at `https://rouast.com/api` (free tier: 20,000 frames/month, HR and breathing rate).
+- Paste the key in Settings and turn on "Use VitalLens cloud".
+- During a face scan, the app collects 40x40 RGB face+chest frames (at most ~30 fps) and sends them at scan end to `https://api.rouast.com/vitallens-v3/file`.
+- The report and quality badge show when VitalLens was used. If the cloud fails, the local result is used and the report shows a note.
 
 ## 🐍 Python rPPG Engine (Offline / Recorded Video)
 

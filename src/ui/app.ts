@@ -59,6 +59,8 @@ interface PersistedSettings {
   autoLowLightBoost: boolean;
   voiceGuidance: boolean;
   breathCoach: boolean;
+  vitalLensEnabled?: boolean;
+  vitalLensApiKey?: string;
 }
 
 class TriageAppUI {
@@ -69,6 +71,8 @@ class TriageAppUI {
   private guidanceRequestSeq: number = 0;
   private isVoiceEnabled: boolean = true;
   private isAutoLightEnabled: boolean = true;
+  private isVitalLensEnabled: boolean = false;
+  private vitalLensApiKey: string = '';
 
   // Live telemetry freeze & 1.5s quality-drop reset state
   private isCalculationFrozen: boolean = false;
@@ -149,6 +153,9 @@ class TriageAppUI {
   private btnToggleVoice!: HTMLButtonElement;
   private btnTogglePacer!: HTMLButtonElement;
   private isPacerEnabled: boolean = false;
+  private btnToggleVitalLens!: HTMLButtonElement;
+  private inputVitalLensKey!: HTMLInputElement;
+  private vitalLensStatusNote!: HTMLElement;
   private breathPacerOverlay!: HTMLElement;
   private breathPacerLabel!: HTMLElement;
   private pacerIntervalId: ReturnType<typeof setInterval> | null = null;
@@ -623,11 +630,18 @@ class TriageAppUI {
         if (typeof parsed.breathCoach === 'boolean') {
           this.isPacerEnabled = parsed.breathCoach;
         }
+        if (typeof parsed.vitalLensEnabled === 'boolean') {
+          this.isVitalLensEnabled = parsed.vitalLensEnabled;
+        }
+        if (typeof parsed.vitalLensApiKey === 'string') {
+          this.vitalLensApiKey = parsed.vitalLensApiKey.trim();
+        }
       }
     } catch {
       // Safe fallback to defaults when storage is unavailable
     }
     this.coordinator.setAutoLowLightBoost(this.isAutoLightEnabled);
+    this.coordinator.setVitalLensCloud(this.isVitalLensEnabled, this.vitalLensApiKey);
   }
 
   private savePersistedSettings(): void {
@@ -636,6 +650,8 @@ class TriageAppUI {
         autoLowLightBoost: this.isAutoLightEnabled,
         voiceGuidance: this.isVoiceEnabled,
         breathCoach: this.isPacerEnabled,
+        vitalLensEnabled: this.isVitalLensEnabled,
+        vitalLensApiKey: this.vitalLensApiKey,
       };
       window.localStorage?.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -828,6 +844,9 @@ class TriageAppUI {
     this.btnToggleAutoLight = document.getElementById('btn-toggle-autolight') as HTMLButtonElement;
     this.btnToggleVoice = document.getElementById('btn-toggle-voice') as HTMLButtonElement;
     this.btnTogglePacer = document.getElementById('btn-toggle-pacer') as HTMLButtonElement;
+    this.btnToggleVitalLens = document.getElementById('btn-toggle-vitallens') as HTMLButtonElement;
+    this.inputVitalLensKey = document.getElementById('input-vitallens-key') as HTMLInputElement;
+    this.vitalLensStatusNote = document.getElementById('vitallens-status-note') as HTMLElement;
     this.breathPacerOverlay = document.getElementById('breath-pacer-overlay') as HTMLElement;
     this.breathPacerLabel = document.getElementById('breath-pacer-label') as HTMLElement;
 
@@ -862,6 +881,25 @@ class TriageAppUI {
       } else if (this.coordinator.isScanRunning() && (state === 'CALIBRATING' || state === 'ACQUIRING')) {
         this.startBreathPacer();
       }
+    });
+
+    if (this.inputVitalLensKey) {
+      this.inputVitalLensKey.value = this.vitalLensApiKey;
+    }
+    this.updateVitalLensNote();
+
+    this.btnToggleVitalLens?.addEventListener('click', () => {
+      this.isVitalLensEnabled = !this.isVitalLensEnabled;
+      this.coordinator.setVitalLensCloud(this.isVitalLensEnabled, this.vitalLensApiKey);
+      this.syncSettingsToggleButtons();
+      this.savePersistedSettings();
+    });
+
+    this.inputVitalLensKey?.addEventListener('input', () => {
+      this.vitalLensApiKey = this.inputVitalLensKey.value.trim();
+      this.coordinator.setVitalLensCloud(this.isVitalLensEnabled, this.vitalLensApiKey);
+      this.savePersistedSettings();
+      this.updateVitalLensNote();
     });
 
     // In-App Update DOM elements
@@ -973,6 +1011,25 @@ class TriageAppUI {
       this.btnTogglePacer.classList.toggle('active', this.isPacerEnabled);
       this.btnTogglePacer.setAttribute('aria-pressed', String(this.isPacerEnabled));
       this.btnTogglePacer.textContent = this.isPacerEnabled ? 'On' : 'Off';
+    }
+    if (this.btnToggleVitalLens) {
+      this.btnToggleVitalLens.classList.toggle('active', this.isVitalLensEnabled);
+      this.btnToggleVitalLens.setAttribute('aria-pressed', String(this.isVitalLensEnabled));
+      this.btnToggleVitalLens.textContent = this.isVitalLensEnabled ? 'On' : 'Off';
+    }
+    this.updateVitalLensNote();
+  }
+
+  private updateVitalLensNote(): void {
+    if (!this.vitalLensStatusNote) return;
+    if (!this.isVitalLensEnabled) {
+      this.vitalLensStatusNote.textContent =
+        'Off. Face scans use local on-device rPPG. Get a free key at rouast.com/api.';
+    } else if (!this.vitalLensApiKey) {
+      this.vitalLensStatusNote.textContent = 'On, but no API key yet. Paste your key above.';
+    } else {
+      this.vitalLensStatusNote.textContent =
+        'On. Face scans upload 40x40 pixelated frames to Rouast Labs for VitalLens analysis.';
     }
   }
 
@@ -1937,7 +1994,13 @@ class TriageAppUI {
     this.sqiEl.className = 'card-big-num';
     this.sqiEl.textContent = sqiValid ? `${sqiPct}%` : 'N/A';
     this.sqiUnitEl.textContent = sqiValid ? 'SQI' : '';
-    this.qualityTextEl.textContent = sqiValid ? `Signal Quality: ${sqiPct}%` : 'Signal Quality: N/A';
+    const sourceTag =
+      telemetry.analysisSource === 'vitallens'
+        ? ' · VitalLens'
+        : telemetry.cloudNote
+          ? ' · local (cloud skipped)'
+          : '';
+    this.qualityTextEl.textContent = sqiValid ? `Signal Quality: ${sqiPct}%${sourceTag}` : 'Signal Quality: N/A';
 
     if (this.currentMode === 'finger' || !telemetry.hasFacialLandmarks) {
       this.asymmetryEl.textContent = 'Not checked';
@@ -2097,6 +2160,10 @@ class TriageAppUI {
       `Date: ${new Date().toLocaleString()}`,
       `Mode: ${this.currentMode === 'face' ? 'Face rPPG' : 'Finger Capillary'}`,
       `Heart Rate: ${t.heartRateBpm > 0 ? `${t.heartRateBpm} BPM` : 'N/A'} (${t.pulseRhythm ?? 'N/A'})`,
+      ...(t.analysisSource === 'vitallens'
+        ? [`Analysis Source: VitalLens cloud (${t.cloudModel ?? 'vitallens'})`]
+        : []),
+      ...(t.cloudNote ? [`Cloud Note: ${t.cloudNote}`] : []),
       `Breathing: ${t.respirationRateRpm > 0 ? `${t.respirationRateRpm} RPM` : 'N/A'}`,
       `HRV RMSSD: ${t.hrvRmssdMs ?? 'N/A'} ms · Coherence: ${t.coherenceScore ?? 'N/A'}%`,
       `Vascular Tone: ${t.vascularTone ?? 'N/A'} (${t.crestTimeMs ?? '--'} ms)`,

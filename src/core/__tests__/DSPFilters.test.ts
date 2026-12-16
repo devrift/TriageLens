@@ -3,6 +3,7 @@ import {
   BiquadFilter,
   fuseHeartRateEstimates,
   PlaneOrthogonalToSkin,
+  ChrominanceRppg,
   PeakDetector,
   PulseMorphologyAnalyzer,
   RespirationEstimator,
@@ -230,6 +231,37 @@ describe('DSPFilters Test Suite', () => {
       // Step jump
       const hJump = pos.process(150, 150, 150);
       expect(Number.isFinite(hJump)).toBe(true);
+    });
+  });
+
+  describe('CHROM (Chrominance rPPG)', () => {
+    it('recovers a 72 BPM pulse from synthetic RGB with lighting drift', () => {
+      const chrom = new ChrominanceRppg();
+      const bandpass = BiquadFilter.createButterworthBandpass30Hz();
+      const sqi = new SignalQualityIndex();
+      const fs = 30.0;
+      const n = 450;
+      for (let i = 0; i < n; i++) {
+        const t = i / fs;
+        const pulse = Math.sin(2 * Math.PI * (72 / 60) * t);
+        const drift = 6.0 * Math.sin(2 * Math.PI * 0.08 * t);
+        const r = 180 + drift + 0.25 * pulse;
+        const g = 130 + drift * 0.8 - 0.9 * pulse;
+        const b = 110 + drift * 0.6 + 0.1 * pulse;
+        const filtered = bandpass.process(chrom.process(r, g, b));
+        if (i >= 60) sqi.push(filtered);
+      }
+      const ev = sqi.evaluate(fs);
+      expect(Math.abs(ev.peakFreqHz * 60 - 72)).toBeLessThan(2.0);
+      expect(ev.sqi).toBeGreaterThan(0.5);
+    });
+
+    it('handles flat and zero RGB safely without NaN', () => {
+      const chrom = new ChrominanceRppg();
+      for (let i = 0; i < 60; i++) {
+        expect(Number.isFinite(chrom.process(0, 0, 0))).toBe(true);
+        expect(Number.isFinite(chrom.process(120, 120, 120))).toBe(true);
+      }
     });
   });
 

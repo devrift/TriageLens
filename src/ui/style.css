@@ -2755,6 +2755,17 @@ button.liquid-glass-card:active,
   height: 38px;
 }
 
+#input-vitallens-key {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  color: #fff;
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
 .update-status-note {
   font-size: 11px;
   color: var(--text-tertiary);

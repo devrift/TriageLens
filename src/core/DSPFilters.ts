@@ -652,6 +652,106 @@ export class PlaneOrthogonalToSkin {
 }
 
 /**
+ * CHROM (Chrominance-based) rPPG method (de Haan & Jeanne, 2013).
+ *
+ * Uses the green channel strongly through two chrominance signals:
+ *   X = 3 R_n - 2 G_n
+ *   Y = 1.5 R_n + G_n - 1.5 B_n
+ * and combines them as S = X - alpha * Y, where alpha = std(X) / std(Y)
+ * over a 45-sample (1.5 s) sliding window. Zero allocations per sample.
+ */
+export class ChrominanceRppg {
+  public static readonly WINDOW_LENGTH: number = 45;
+
+  private readonly rBuf: Float64Array = new Float64Array(ChrominanceRppg.WINDOW_LENGTH);
+  private readonly gBuf: Float64Array = new Float64Array(ChrominanceRppg.WINDOW_LENGTH);
+  private readonly bBuf: Float64Array = new Float64Array(ChrominanceRppg.WINDOW_LENGTH);
+  private readonly xBuf: Float64Array = new Float64Array(ChrominanceRppg.WINDOW_LENGTH);
+  private readonly yBuf: Float64Array = new Float64Array(ChrominanceRppg.WINDOW_LENGTH);
+  private head: number = 0;
+  private count: number = 0;
+
+  public reset(): void {
+    this.head = 0;
+    this.count = 0;
+    this.rBuf.fill(0);
+    this.gBuf.fill(0);
+    this.bBuf.fill(0);
+    this.xBuf.fill(0);
+    this.yBuf.fill(0);
+  }
+
+  public process(r: number, g: number, b: number): number {
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+      return 0.0;
+    }
+    const safeR = Math.max(0.0, r);
+    const safeG = Math.max(0.0, g);
+    const safeB = Math.max(0.0, b);
+    const L = ChrominanceRppg.WINDOW_LENGTH;
+    const insertIdx = (this.head + this.count) % L;
+    if (this.count === L) {
+      this.rBuf[this.head] = safeR;
+      this.gBuf[this.head] = safeG;
+      this.bBuf[this.head] = safeB;
+      this.head = (this.head + 1) % L;
+    } else {
+      this.rBuf[insertIdx] = safeR;
+      this.gBuf[insertIdx] = safeG;
+      this.bBuf[insertIdx] = safeB;
+      this.count++;
+    }
+    const currentCount = this.count;
+    if (currentCount < 2) return 0.0;
+
+    let sumR = 0.0;
+    let sumG = 0.0;
+    let sumB = 0.0;
+    for (let i = 0; i < currentCount; i++) {
+      const idx = (this.head + i) % L;
+      sumR += this.rBuf[idx];
+      sumG += this.gBuf[idx];
+      sumB += this.bBuf[idx];
+    }
+    const meanR = sumR / currentCount;
+    const meanG = sumG / currentCount;
+    const meanB = sumB / currentCount;
+    if (meanR < 1e-4 || meanG < 1e-4 || meanB < 1e-4) return 0.0;
+
+    let sumX = 0.0;
+    let sumY = 0.0;
+    for (let i = 0; i < currentCount; i++) {
+      const idx = (this.head + i) % L;
+      const rn = this.rBuf[idx] / meanR;
+      const gn = this.gBuf[idx] / meanG;
+      const bn = this.bBuf[idx] / meanB;
+      const x = 3.0 * rn - 2.0 * gn;
+      const y = 1.5 * rn + gn - 1.5 * bn;
+      this.xBuf[i] = x;
+      this.yBuf[i] = y;
+      sumX += x;
+      sumY += y;
+    }
+    const meanX = sumX / currentCount;
+    const meanY = sumY / currentCount;
+    let varX = 0.0;
+    let varY = 0.0;
+    for (let i = 0; i < currentCount; i++) {
+      const dx = this.xBuf[i] - meanX;
+      const dy = this.yBuf[i] - meanY;
+      varX += dx * dx;
+      varY += dy * dy;
+    }
+    const sigmaX = Math.sqrt(varX / currentCount);
+    const sigmaY = Math.sqrt(varY / currentCount);
+    const alpha = sigmaY > 1e-6 ? Math.min(3.2, sigmaX / (sigmaY + 1e-6)) : 0.0;
+    const latest = currentCount - 1;
+    const s = (this.xBuf[latest] - meanX) - alpha * (this.yBuf[latest] - meanY);
+    return Number.isFinite(s) ? s : 0.0;
+  }
+}
+
+/**
  * Blue-Free Normalized Green-Red Differential Extractor (GR-rPPG)
  *
  * Companion channel to PlaneOrthogonalToSkin for dim lighting, warm indoor illumination,

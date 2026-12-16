@@ -23,6 +23,7 @@ import {
   VitalsTelemetry,
 } from '../types/triage';
 import { CameraStreamManager } from './CameraStreamManager';
+import { analyzeWithVitalLens, VitalLensCloudResult } from '../services/vitalLensCloud';
 import { FaceMeshEngine } from './FaceMeshEngine';
 import { FingerEngine } from './FingerEngine';
 import {
@@ -30,6 +31,7 @@ import {
   BiquadFilter,
   fuseHeartRateEstimates,
   GreenRedDiff,
+  ChrominanceRppg,
   PeakDetector,
   PlaneOrthogonalToSkin,
   PulseMorphologyAnalyzer,
@@ -81,6 +83,10 @@ export class TriageCoordinator {
   private grBiquadCascade: BiquadCascade;
   private grPeakDetector: PeakDetector;
   private grSqiEngine: SignalQualityIndex;
+  private chromEngine: ChrominanceRppg;
+  private chromBiquadCascade: BiquadCascade;
+  private chromPeakDetector: PeakDetector;
+  private chromSqiEngine: SignalQualityIndex;
   private fhPosEngine: PlaneOrthogonalToSkin;
   private fhBiquadCascade: BiquadCascade;
   private fhPeakDetector: PeakDetector;
@@ -109,6 +115,8 @@ export class TriageCoordinator {
   private readonly acquiredLiveBpms: number[] = [];
   private readonly acquiredGrSamples: number[] = [];
   private readonly acquiredGrLiveBpms: number[] = [];
+  private readonly acquiredChromSamples: number[] = [];
+  private readonly acquiredChromLiveBpms: number[] = [];
   private readonly acquiredFhPosSamples: number[] = [];
   private readonly acquiredFhPosLiveBpms: number[] = [];
   private readonly acquiredFhGrSamples: number[] = [];
@@ -118,9 +126,10 @@ export class TriageCoordinator {
   private latestRawSample: number = 0;
   private latestFilteredSample: number = 0;
   private latestGrFilteredSample: number = 0;
+  private latestChromFilteredSample: number = 0;
   private latestFhPosFilteredSample: number = 0;
   private latestFhGrFilteredSample: number = 0;
-  private activeFaceChannelId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr' = 'pos';
+  private activeFaceChannelId: 'pos' | 'gr' | 'chrom' | 'fh-pos' | 'fh-gr' = 'pos';
   private hasAttemptedWhiteoutReduce: boolean = false;
   private hasDisabledTorchForWhiteout: boolean = false;
   private hasLockedCameraAe: boolean = false;
@@ -146,6 +155,12 @@ export class TriageCoordinator {
     peakFreqHz: 0.0,
     flickerDetected: false,
   };
+  private cachedChromSqiEval: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } = {
+    sqi: 0.0,
+    snrDb: -99.0,
+    peakFreqHz: 0.0,
+    flickerDetected: false,
+  };
   private cachedFhPosSqiEval: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean } = {
     sqi: 0.0,
     snrDb: -99.0,
@@ -161,6 +176,14 @@ export class TriageCoordinator {
   private lastLightingCondition: LightingCondition = 'OPTIMAL';
   private lastLightingHint: string = 'Lighting even & well-exposed';
   private autoLowLightBoost: boolean = true;
+
+  // Optional VitalLens cloud mode (off by default, user supplies own API key)
+  private vitalLensEnabled: boolean = false;
+  private vitalLensApiKey: string = '';
+  private cloudFrames: Uint8Array[] = [];
+  private cloudFrameTimes: number[] = [];
+  private cloudCanvas: HTMLCanvasElement | null = null;
+  private cloudCtx: CanvasRenderingContext2D | null = null;
 
   // Callbacks
   public onStateChange: ((state: TriageState) => void) | null = null;
@@ -191,6 +214,10 @@ export class TriageCoordinator {
     this.grBiquadCascade = BiquadFilter.createButterworthBandpass30Hz();
     this.grPeakDetector = new PeakDetector();
     this.grSqiEngine = new SignalQualityIndex();
+    this.chromEngine = new ChrominanceRppg();
+    this.chromBiquadCascade = BiquadFilter.createButterworthBandpass30Hz();
+    this.chromPeakDetector = new PeakDetector();
+    this.chromSqiEngine = new SignalQualityIndex();
     this.fhPosEngine = new PlaneOrthogonalToSkin();
     this.fhBiquadCascade = BiquadFilter.createButterworthBandpass30Hz();
     this.fhPeakDetector = new PeakDetector();
@@ -254,6 +281,19 @@ export class TriageCoordinator {
 
   public isAutoLowLightBoostEnabled(): boolean {
     return this.autoLowLightBoost;
+  }
+
+  /**
+   * Enable or disable the optional VitalLens cloud model for face scans.
+   * When enabled with a key, 40x40 pixelated face+chest frames are uploaded at scan end.
+   */
+  public setVitalLensCloud(enabled: boolean, apiKey: string): void {
+    this.vitalLensEnabled = Boolean(enabled);
+    this.vitalLensApiKey = (apiKey || '').trim();
+    if (!this.vitalLensEnabled) {
+      this.cloudFrames.length = 0;
+      this.cloudFrameTimes.length = 0;
+    }
   }
 
   public setCallbacks(callbacks: TriageCoordinatorCallbacks): void {
@@ -339,6 +379,10 @@ export class TriageCoordinator {
     this.grBiquadCascade.reset();
     this.grPeakDetector.reset();
     this.grSqiEngine.reset();
+    this.chromEngine.reset();
+    this.chromBiquadCascade.reset();
+    this.chromPeakDetector.reset();
+    this.chromSqiEngine.reset();
     this.fhPosEngine.reset();
     this.fhBiquadCascade.reset();
     this.fhPeakDetector.reset();
@@ -353,6 +397,8 @@ export class TriageCoordinator {
     this.acquiredLiveBpms.length = 0;
     this.acquiredGrSamples.length = 0;
     this.acquiredGrLiveBpms.length = 0;
+    this.acquiredChromSamples.length = 0;
+    this.acquiredChromLiveBpms.length = 0;
     this.acquiredFhPosSamples.length = 0;
     this.acquiredFhPosLiveBpms.length = 0;
     this.acquiredFhGrSamples.length = 0;
@@ -362,9 +408,13 @@ export class TriageCoordinator {
     this.latestRawSample = 0;
     this.latestFilteredSample = 0;
     this.latestGrFilteredSample = 0;
+    this.latestChromFilteredSample = 0;
     this.latestFhPosFilteredSample = 0;
     this.latestFhGrFilteredSample = 0;
     this.activeFaceChannelId = 'pos';
+    this.cloudFrames.length = 0;
+    this.cloudFrameTimes.length = 0;
+    this.cachedChromSqiEval = { sqi: 0.0, snrDb: -99.0, peakFreqHz: 0.0, flickerDetected: false };
     this.lastQualityFailureTimestamp = 0;
     this.calibrationInvalidSince = 0;
     this.lastLiveTelemetryEmitTime = 0;
@@ -504,6 +554,19 @@ export class TriageCoordinator {
             }
             if (frameHasLandmarks) {
               this.hasDetectedFaceLandmarks = true;
+              if (this.state === 'ACQUIRING' && this.vitalLensEnabled && this.vitalLensApiKey) {
+                const lastCloudTs =
+                  this.cloudFrameTimes.length > 0
+                    ? this.cloudFrameTimes[this.cloudFrameTimes.length - 1]
+                    : -Infinity;
+                if (sampleTimestamp - lastCloudTs >= 30) {
+                  const cloudFrame = this.captureCloudFrame(videoEl, faceResult.landmarks);
+                  if (cloudFrame) {
+                    this.cloudFrames.push(cloudFrame);
+                    this.cloudFrameTimes.push(sampleTimestamp);
+                  }
+                }
+              }
             }
           }
         }
@@ -614,6 +677,7 @@ export class TriageCoordinator {
         this.cachedSqiEval = this.sqiEngine.evaluate(this.config.sampleRateHz);
         if (this.mode === 'face') {
           this.cachedGrSqiEval = this.grSqiEngine.evaluate(this.config.sampleRateHz);
+          this.cachedChromSqiEval = this.chromSqiEngine.evaluate(this.config.sampleRateHz);
           if (this.fhSqiEngine.isBufferFull()) {
             this.cachedFhPosSqiEval = this.fhSqiEngine.evaluate(this.config.sampleRateHz);
             this.cachedFhGrSqiEval = this.fhGrSqiEngine.evaluate(this.config.sampleRateHz);
@@ -719,6 +783,7 @@ export class TriageCoordinator {
             // clear calibration filter-settle IBIs while preserving warm filter/POS state
             this.peakDetector.resetIbiHistory();
             this.grPeakDetector.resetIbiHistory();
+            this.chromPeakDetector.resetIbiHistory();
             this.fhPeakDetector.resetIbiHistory();
             this.fhGrPeakDetector.resetIbiHistory();
             this.transitionTo('ACQUIRING');
@@ -773,18 +838,22 @@ export class TriageCoordinator {
   }
 
   private selectActiveLiveChannel(): {
-    channelId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr';
+    channelId: 'pos' | 'gr' | 'chrom' | 'fh-pos' | 'fh-gr';
     sqiResult: { sqi: number; snrDb: number; peakFreqHz: number; flickerDetected?: boolean };
   } {
     if (this.mode !== 'face') {
       return { channelId: 'pos', sqiResult: this.cachedSqiEval };
     }
-    let bestId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr' = 'pos';
+    let bestId: 'pos' | 'gr' | 'chrom' | 'fh-pos' | 'fh-gr' = 'pos';
     let bestEval = this.cachedSqiEval;
 
     if (this.grSqiEngine.isBufferFull() && this.cachedGrSqiEval.sqi > bestEval.sqi + 0.03) {
       bestId = 'gr';
       bestEval = this.cachedGrSqiEval;
+    }
+    if (this.chromSqiEngine.isBufferFull() && this.cachedChromSqiEval.sqi > bestEval.sqi + 0.03) {
+      bestId = 'chrom';
+      bestEval = this.cachedChromSqiEval;
     }
     if (this.fhSqiEngine.isBufferFull() && this.cachedFhPosSqiEval.sqi > bestEval.sqi + 0.04) {
       bestId = 'fh-pos';
@@ -797,7 +866,7 @@ export class TriageCoordinator {
     return { channelId: bestId, sqiResult: bestEval };
   }
 
-  private getChannelEngines(channelId: 'pos' | 'gr' | 'fh-pos' | 'fh-gr'): {
+  private getChannelEngines(channelId: 'pos' | 'gr' | 'chrom' | 'fh-pos' | 'fh-gr'): {
     peak: PeakDetector;
     sqi: SignalQualityIndex;
     latestFiltered: number;
@@ -805,6 +874,8 @@ export class TriageCoordinator {
     switch (channelId) {
       case 'gr':
         return { peak: this.grPeakDetector, sqi: this.grSqiEngine, latestFiltered: this.latestGrFilteredSample };
+      case 'chrom':
+        return { peak: this.chromPeakDetector, sqi: this.chromSqiEngine, latestFiltered: this.latestChromFilteredSample };
       case 'fh-pos':
         return { peak: this.fhPeakDetector, sqi: this.fhSqiEngine, latestFiltered: this.latestFhPosFilteredSample };
       case 'fh-gr':
@@ -938,9 +1009,11 @@ export class TriageCoordinator {
   private processUniformSample(timestamp: number, r: number, g: number, b: number): void {
     let pulse = 0.0;
     let grPulse = 0.0;
+    let chromPulse = 0.0;
     if (this.mode === 'face') {
       pulse = this.posEngine.process(r, g, b);
       grPulse = this.grEngine.process(r, g);
+      chromPulse = this.chromEngine.process(r, g, b);
     } else {
       // Adaptive unclipped channel selection for real phone flash PPG:
       // avoid dark-floored green (<10) or clipped red (>=248) destroying pulse SNR.
@@ -975,6 +1048,15 @@ export class TriageCoordinator {
         this.grPeakDetector,
         this.acquiredGrSamples,
         this.acquiredGrLiveBpms
+      );
+      this.latestChromFilteredSample = this.pushSubChannelSample(
+        timestamp,
+        chromPulse,
+        this.chromBiquadCascade,
+        this.chromSqiEngine,
+        this.chromPeakDetector,
+        this.acquiredChromSamples,
+        this.acquiredChromLiveBpms
       );
     }
 
@@ -1083,6 +1165,7 @@ export class TriageCoordinator {
         live: number[];
       }> = [
         { margin: 0.03, samples: this.acquiredGrSamples, sqi: this.grSqiEngine, peak: this.grPeakDetector, live: this.acquiredGrLiveBpms },
+        { margin: 0.03, samples: this.acquiredChromSamples, sqi: this.chromSqiEngine, peak: this.chromPeakDetector, live: this.acquiredChromLiveBpms },
         { margin: 0.04, samples: this.acquiredFhPosSamples, sqi: this.fhSqiEngine, peak: this.fhPeakDetector, live: this.acquiredFhPosLiveBpms },
         { margin: 0.04, samples: this.acquiredFhGrSamples, sqi: this.fhGrSqiEngine, peak: this.fhGrPeakDetector, live: this.acquiredFhGrLiveBpms },
       ];
@@ -1155,9 +1238,149 @@ export class TriageCoordinator {
       lightingHint: this.mode === 'face' ? this.lastLightingHint : undefined,
     };
 
+    if (
+      this.mode === 'face' &&
+      this.vitalLensEnabled &&
+      this.vitalLensApiKey &&
+      this.cloudFrames.length >= 16
+    ) {
+      void this.finalizeWithVitalLens(telemetry, this.scanSessionId);
+      return;
+    }
+
+    this.emitComplete(telemetry);
+  }
+
+  private emitComplete(telemetry: VitalsTelemetry): void {
     this.transitionTo('COMPLETE');
     this.stopProcessing();
     this.onScanComplete?.(telemetry);
+  }
+
+  /**
+   * Crop a 40x40 face+upper-chest RGB24 frame from the raw camera frame.
+   * Landmarks are normalized to the unmirrored video frame.
+   */
+  private captureCloudFrame(
+    videoEl: HTMLVideoElement,
+    landmarks: Array<{ x: number; y: number }> | null | undefined
+  ): Uint8Array | null {
+    if (typeof document === 'undefined' || !landmarks || landmarks.length < 36) return null;
+    const vw = videoEl.videoWidth || this.cameraResolution.width;
+    const vh = videoEl.videoHeight || this.cameraResolution.height;
+    if (!vw || !vh) return null;
+
+    let minX = 1.0;
+    let maxX = 0.0;
+    let minY = 1.0;
+    let maxY = 0.0;
+    for (let i = 0; i < 36; i++) {
+      const p = landmarks[i];
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const faceW = maxX - minX;
+    const faceH = maxY - minY;
+    if (!(faceW > 0.04) || !(faceH > 0.04)) return null;
+
+    if (!this.cloudCanvas) {
+      this.cloudCanvas = document.createElement('canvas');
+      this.cloudCanvas.width = 40;
+      this.cloudCanvas.height = 40;
+      this.cloudCtx = this.cloudCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!this.cloudCtx) return null;
+
+    // VitalLens expects face plus upper chest, roughly square.
+    const centerX = (minX + maxX) / 2;
+    const cropW = Math.min(1.0, Math.max(faceW * 1.9, faceH * 1.5));
+    const cropH = Math.min(1.0, Math.max(faceH * 2.6, cropW));
+    let sx = Math.round((centerX - cropW / 2) * vw);
+    let sy = Math.round((minY - faceH * 0.08) * vh);
+    let sw = Math.round(cropW * vw);
+    let sh = Math.round(cropH * vh);
+    sx = Math.max(0, Math.min(vw - 2, sx));
+    sy = Math.max(0, Math.min(vh - 2, sy));
+    sw = Math.max(2, Math.min(vw - sx, sw));
+    sh = Math.max(2, Math.min(vh - sy, sh));
+
+    try {
+      this.cloudCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 40, 40);
+      const img = this.cloudCtx.getImageData(0, 0, 40, 40);
+      const out = new Uint8Array(40 * 40 * 3);
+      for (let i = 0, j = 0; i < img.data.length; i += 4) {
+        out[j++] = img.data[i];
+        out[j++] = img.data[i + 1];
+        out[j++] = img.data[i + 2];
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
+  private async finalizeWithVitalLens(localTelemetry: VitalsTelemetry, sessionId: number): Promise<void> {
+    const frames = this.cloudFrames.slice();
+    const times = this.cloudFrameTimes.slice();
+    const apiKey = this.vitalLensApiKey;
+    let fps = this.config.sampleRateHz;
+    if (times.length >= 2) {
+      const durationSec = (times[times.length - 1] - times[0]) / 1000;
+      if (durationSec > 0.5) {
+        fps = Math.max(5, Math.min(60, (frames.length - 1) / durationSec));
+      }
+    }
+
+    // Release the camera while waiting for the cloud response.
+    this.cameraManager.stopStream(this.attachedVideoEl ?? undefined);
+    this.attachedVideoEl = null;
+    this.onFaceLandmarks?.(null);
+
+    let telemetry = localTelemetry;
+    try {
+      const cloud = await analyzeWithVitalLens(frames, fps, apiKey);
+      telemetry = this.mergeCloudTelemetry(localTelemetry, cloud);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      telemetry = {
+        ...localTelemetry,
+        analysisSource: 'local',
+        cloudNote: `VitalLens cloud skipped: ${message}`,
+      };
+    }
+
+    if (this.isDestroyed || sessionId !== this.scanSessionId || this.state !== 'ANALYZING') {
+      return;
+    }
+    this.emitComplete(telemetry);
+  }
+
+  private mergeCloudTelemetry(local: VitalsTelemetry, cloud: VitalLensCloudResult): VitalsTelemetry {
+    const hr = cloud.heartRateBpm;
+    const rr = cloud.respirationRateRpm > 0 ? cloud.respirationRateRpm : local.respirationRateRpm;
+    const rmssd = cloud.hrvRmssdMs ?? local.hrvRmssdMs;
+    const stressLevel =
+      rmssd !== undefined
+        ? rmssd >= 42
+          ? 'Low'
+          : rmssd >= 22
+            ? 'Moderate'
+            : 'Elevated'
+        : local.stressLevel;
+    const cloudSqi = Math.max(0, Math.min(1, cloud.confidence > 0 ? cloud.confidence : 0.8));
+    return {
+      ...local,
+      heartRateBpm: Math.round(hr * 10) / 10,
+      respirationRateRpm: Math.round(rr * 10) / 10,
+      hrvRmssdMs: rmssd !== undefined ? Math.round(rmssd * 10) / 10 : undefined,
+      stressLevel: stressLevel ?? 'N/A',
+      sqiScore: Math.max(local.sqiScore, Math.round(cloudSqi * 1000) / 1000),
+      analysisSource: 'vitallens',
+      cloudModel: cloud.modelUsed,
+    };
   }
 
   /**

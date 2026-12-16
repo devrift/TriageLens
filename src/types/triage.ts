@@ -58,6 +58,12 @@ export interface VitalsTelemetry {
   hasFacialLandmarks?: boolean;
   lightingCondition?: LightingCondition;
   lightingHint?: string;
+  /** Where the final vitals came from: local on-device DSP or the optional VitalLens cloud model. */
+  analysisSource?: 'local' | 'vitallens';
+  /** VitalLens model name when analysisSource is 'vitallens'. */
+  cloudModel?: string;
+  /** Short note when VitalLens cloud was requested but skipped or failed. */
+  cloudNote?: string;
 }
 
 /**

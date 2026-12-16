@@ -910,7 +910,21 @@
             <button id="btn-toggle-pacer" class="setting-toggle-btn" type="button" aria-pressed="false">Off</button>
           </div>
 
-          <!-- Local Profile Card -->
+          <div class="liquid-glass-card diag-card" id="vital-lens-card">
+            <div class="diag-row-title">VitalLens Cloud (Optional)</div>
+            <div class="setting-sub">Uses the trained VitalLens model on Rouast Labs servers for face scans. Uploads only 40x40 pixelated face and chest frames. Needs internet and your own free API key. Off by default.</div>
+            <div class="diag-kv-row">
+              <span class="diag-k">Use VitalLens cloud</span>
+              <button id="btn-toggle-vitallens" class="setting-toggle-btn" type="button" aria-pressed="false">Off</button>
+            </div>
+            <div class="diag-kv-row">
+              <span class="diag-k">API key</span>
+              <input id="input-vitallens-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste VitalLens API key" />
+            </div>
+            <div id="vitallens-status-note" class="update-status-note">Off. Face scans use local on-device rPPG. Get a free key at rouast.com/api.</div>
+          </div>
+
+          {/* Local Profile Card */}
           <div class="liquid-glass-card diag-card profile-diag-card">
             <div class="diag-row-title">Your Profile</div>
             <div class="diag-kv-row">
