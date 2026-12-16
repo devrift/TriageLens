@@ -1,14 +1,14 @@
 {
-  "version": "1.2.14",
-  "versionCode": 20,
+  "version": "1.2.15",
+  "versionCode": 21,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.14 Available",
+  "title": "TriageLens v1.2.15 Available",
   "releaseNotes": [
-    "Prevented late end-of-scan Face rPPG spikes from overwriting accurate mid-scan heart rate via multi-window consensus and regular-IBI protection",
-    "Centered text across all app buttons and decluttered redundant overlays on the camera pill frame",
-    "Preserved smooth real-time face & finger PPG guidance and locked consistent APK update signing"
+    "Added dual-channel Blue-free Green-Red differential (GR) selector alongside POS to rescue Face rPPG in dim rooms, warm tungsten bulbs, and darker indoor skin tones",
+    "Deduplicated redundant 60-120 Hz RAF frames against camera currentTime and stopped ROI box drift + binary threshold popping across non-fresh landmark frames",
+    "Hardened Spectral Quality Index sway & sub-harmonic disambiguation against 0.82 Hz head-sway artifacts (~98.6%+ across 500 distorted webcam sessions)"
   ]
 }

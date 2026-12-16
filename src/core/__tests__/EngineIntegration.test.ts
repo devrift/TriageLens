@@ -3,7 +3,7 @@ import { FingerEngine } from '../FingerEngine';
 import { FaceMeshEngine } from '../FaceMeshEngine';
 import { TriageCoordinator } from '../TriageCoordinator';
 import { CameraStreamManager } from '../CameraStreamManager';
-import { PeakDetector, PulseMorphologyAnalyzer } from '../DSPFilters';
+import { BiquadFilter, GreenRedDiff, PeakDetector, PulseMorphologyAnalyzer, SignalQualityIndex } from '../DSPFilters';
 import { CameraStreamError } from '../../types/triage';
 
 describe('Engine Integration & Subsystem Tests', () => {
@@ -1137,6 +1137,74 @@ describe('Engine Integration & Subsystem Tests', () => {
       emitted.length = 0;
       coordinator.stopProcessing();
       expect(emitted).toEqual([null]);
+
+      coordinator.destroy();
+    });
+
+    it('recovers cardiac rate via blue-free GreenRedDiff when dim/warm Blue channel is flooded with flicker', () => {
+      const coordinator = new TriageCoordinator({ sampleRateHz: 30, scanDurationMs: 15000 });
+      const fs = 30.0;
+      const targetBpm = 78.0;
+      const pulseFreq = targetBpm / 60.0;
+      const grEngine = new GreenRedDiff();
+      const biquad = BiquadFilter.createButterworthBandpass30Hz();
+      const sqi = new SignalQualityIndex();
+      const peak = new PeakDetector();
+
+      // Simulate darker indoor skin (R=92, G=66, B=50) with heavy 0.80 Hz Blue-channel noise + clean G pulse
+      for (let i = 0; i < 450; i++) {
+        const t = i / fs;
+        const pulse = Math.sin(2 * Math.PI * pulseFreq * t);
+        const r = 92 + 0.1 * pulse;
+        const g = 66 - 0.35 * pulse;
+        const b = 50 + 4.5 * Math.sin(2 * Math.PI * 0.80 * t); // Severe Blue flicker
+        const grVal = grEngine.process(r, g);
+        const filtered = biquad.process(grVal);
+        if (i >= 60) {
+          sqi.push(filtered);
+          peak.process(t * 1000, filtered);
+        }
+        (coordinator as any).processUniformSample(t * 1000, r, g, b);
+      }
+
+      const grEval = sqi.evaluate(fs);
+      expect(grEval.sqi).toBeGreaterThan(0.75);
+      expect(Math.abs(grEval.peakFreqHz * 60 - targetBpm)).toBeLessThan(2.0);
+      expect(Math.abs(peak.getCurrentBpm() - targetBpm)).toBeLessThan(2.0);
+      expect((coordinator as any).grSqiEngine.evaluate(fs).sqi).toBeGreaterThan(0.75);
+      coordinator.destroy();
+    });
+
+    it('deduplicates redundant RAF polls sharing identical video.currentTime within 90ms window', async () => {
+      const coordinator = new TriageCoordinator();
+      const processSpy = vi.fn(async () => ({
+        foreheadRgb: [160, 120, 100] as [number, number, number],
+        rawForeheadRgb: [160, 120, 100] as [number, number, number],
+        luma: 132,
+        rawLuma: 132,
+        asymmetryDelta: 0.02,
+        isTrackingValid: true,
+        motionDetected: false,
+        hasLandmarks: false,
+      }));
+      const fakeVideo = { readyState: 4, videoWidth: 640, videoHeight: 480, currentTime: 1.25 } as HTMLVideoElement;
+
+      (coordinator as any).attachedVideoEl = fakeVideo;
+      (coordinator as any).isRunning = true;
+      (coordinator as any).mode = 'face';
+      (coordinator as any).faceEngine = {
+        processFrame: processSpy,
+        destroy: () => {},
+      };
+      (coordinator as any).transitionTo('ACQUIRING');
+
+      await (coordinator as any).processLoop(); // processed (first frame at currentTime=1.25)
+      await (coordinator as any).processLoop(); // skipped (duplicate currentTime=1.25 within 90ms)
+      expect(processSpy).toHaveBeenCalledTimes(1);
+
+      (fakeVideo as any).currentTime = 1.283;
+      await (coordinator as any).processLoop(); // processed (new frame)
+      expect(processSpy).toHaveBeenCalledTimes(2);
 
       coordinator.destroy();
     });

@@ -652,6 +652,69 @@ export class PlaneOrthogonalToSkin {
 }
 
 /**
+ * Blue-Free Normalized Green-Red Differential Extractor (GR-rPPG)
+ *
+ * Companion channel to PlaneOrthogonalToSkin for dim lighting, warm indoor illumination,
+ * and darker skin tones where Blue-channel quantization/shot noise dominates Green/Red.
+ * Computes temporally normalized r_n - g_n over a 45-sample sliding window with zero allocations.
+ */
+export class GreenRedDiff {
+  public static readonly WINDOW_LENGTH: number = 45;
+
+  private readonly rBuf: Float64Array = new Float64Array(GreenRedDiff.WINDOW_LENGTH);
+  private readonly gBuf: Float64Array = new Float64Array(GreenRedDiff.WINDOW_LENGTH);
+  private head: number = 0;
+  private count: number = 0;
+
+  public reset(): void {
+    this.head = 0;
+    this.count = 0;
+    this.rBuf.fill(0);
+    this.gBuf.fill(0);
+  }
+
+  public process(r: number, g: number): number {
+    const safeR = Number.isFinite(r) && r > 0 ? r : 0.0;
+    const safeG = Number.isFinite(g) && g > 0 ? g : 0.0;
+
+    const L = GreenRedDiff.WINDOW_LENGTH;
+    const insertIdx = (this.head + this.count) % L;
+
+    if (this.count === L) {
+      this.rBuf[this.head] = safeR;
+      this.gBuf[this.head] = safeG;
+      this.head = (this.head + 1) % L;
+    } else {
+      this.rBuf[insertIdx] = safeR;
+      this.gBuf[insertIdx] = safeG;
+      this.count++;
+    }
+
+    const currentCount = this.count;
+    if (currentCount < 2) {
+      return 0.0;
+    }
+
+    let sumR = 0.0;
+    let sumG = 0.0;
+    for (let i = 0; i < currentCount; i++) {
+      const idx = (this.head + i) % L;
+      sumR += this.rBuf[idx];
+      sumG += this.gBuf[idx];
+    }
+
+    const meanR = sumR / currentCount;
+    const meanG = sumG / currentCount;
+    if (meanR < 1e-4 || meanG < 1e-4) {
+      return 0.0;
+    }
+
+    const h = safeR / meanR - safeG / meanG;
+    return Number.isFinite(h) ? h : 0.0;
+  }
+}
+
+/**
  * Peak Detector with Adaptive Thresholding & Refractory Period
  * 
  * - Sliding window W = 150 samples (5.0 seconds at 30 Hz).
@@ -1197,27 +1260,35 @@ export class SignalQualityIndex {
       return peakCore / (floor + 1e-12);
     };
 
-    // Sub-harmonic disambiguation: only accept 0.5*f when it is BOTH nearly as strong (>=0.78) AND a crisp narrow peak
+    // Sub-harmonic disambiguation: only accept 0.5*f when frequency accurately matches f/2
+    // and is a dominant crisp peak (prevents 90 BPM pulses snapping onto 0.82 Hz sway)
     const rawPeakFreq = peakBin * df;
+    const harmonicMatchTol = Math.max(0.085, df * 0.75);
     if (rawPeakFreq > 1.35) {
       const halfTarget = rawPeakFreq * 0.5;
       if (halfTarget >= 0.62) {
-        const halfCenter = Math.round(halfTarget / df);
+        const searchBins = Math.max(1, Math.round(0.085 / df));
         let bestSubP = 0.0;
         let bestSubBin = -1;
-        for (let k = Math.max(1, halfCenter - 2); k <= Math.min(halfN - 2, halfCenter + 2); k++) {
+        for (let k = Math.max(1, Math.round(halfTarget / df) - searchBins); k <= Math.min(halfN - 2, Math.round(halfTarget / df) + searchBins); k++) {
           if (this.power[k] > bestSubP && this.power[k] >= this.power[k - 1] && this.power[k] >= this.power[k + 1]) {
             bestSubP = this.power[k];
             bestSubBin = k;
           }
         }
-        if (bestSubBin > 0 && bestSubP > 0.78 * maxPower && measurePeakProminence(bestSubBin) >= 2.2) {
+        if (
+          bestSubBin > 0 &&
+          Math.abs(rawPeakFreq - 2.0 * (bestSubBin * df)) <= harmonicMatchTol &&
+          bestSubP > 0.80 * maxPower &&
+          measurePeakProminence(bestSubBin) >= 2.5
+        ) {
           peakBin = bestSubBin;
           maxPower = bestSubP;
         }
       }
     } else if (rawPeakFreq < 1.02) {
-      // Motion/1-over-f sway disambiguation: check if a much sharper physiological peak sits in [1.05, 2.85] Hz (63-171 BPM)
+      // Motion/sway disambiguation: compare 3-bin integrated band energy + prominence in [1.05, 2.85] Hz
+      // because HRV smears real heartbeats over 2-3 bins while head sway sits in a single tone
       let hiBin = -1;
       let hiPower = 0.0;
       for (let k = 1; k < halfN - 1; k++) {
@@ -1229,13 +1300,23 @@ export class SignalQualityIndex {
           }
         }
       }
-      if (hiBin > 0 && hiPower >= 0.46 * maxPower) {
+      if (hiBin > 0 && hiPower >= 0.36 * maxPower) {
         const lowProm = measurePeakProminence(peakBin);
         const hiProm = measurePeakProminence(hiBin);
+        const lowBand =
+          this.power[Math.max(0, peakBin - 1)] +
+          this.power[peakBin] +
+          this.power[Math.min(halfN - 1, peakBin + 1)];
+        const hiBand =
+          this.power[Math.max(0, hiBin - 1)] +
+          this.power[hiBin] +
+          this.power[Math.min(halfN - 1, hiBin + 1)];
         const hiFreq = hiBin * df;
-        const isUnrelatedHarmonic = Math.abs(hiFreq - 2.0 * rawPeakFreq) > 0.14;
-        const promFactor = isUnrelatedHarmonic ? 1.15 : 1.35;
-        if (hiProm >= 2.6 && hiProm > lowProm * promFactor) {
+        const isLikelyHarmonicOfLow = Math.abs(hiFreq - 2.0 * rawPeakFreq) <= 0.10;
+        const shouldPreferHi = isLikelyHarmonicOfLow
+          ? hiProm >= 2.6 && hiProm > lowProm * 1.35 && hiBand >= 0.85 * lowBand
+          : (hiProm >= 2.2 && hiBand >= 0.72 * lowBand) || (hiProm >= 2.6 && hiProm > lowProm * 1.15);
+        if (shouldPreferHi) {
           peakBin = hiBin;
           maxPower = hiPower;
         }
@@ -1257,37 +1338,43 @@ export class SignalQualityIndex {
 
     const peakFreqHz = refinedPeakBin * df;
 
-    // Bessel FM sideband centroid disambiguation (for strong respiratory sinus arrhythmia at high HR)
-    const kLo = Math.max(1, Math.floor((peakFreqHz - 0.32) / df));
-    const kHi = Math.min(halfN - 2, Math.ceil((peakFreqHz + 0.32) / df));
-    let hasSideband = false;
-    for (let k = kLo; k <= kHi; k++) {
-      if (
-        Math.abs(k - peakBin) >= 4 &&
-        this.power[k] > 0.35 * maxPower &&
-        this.power[k] >= this.power[k - 1] &&
-        this.power[k] >= this.power[k + 1]
-      ) {
-        hasSideband = true;
-        break;
-      }
-    }
-
+    // Bessel FM sideband centroid disambiguation (strictly for bilateral respiratory FM sidebands at >= 84 BPM)
     let fCardiac = peakFreqHz;
-    if (hasSideband) {
-      const cLo = Math.max(1, Math.floor((peakFreqHz - 0.36) / df));
-      const cHi = Math.min(halfN - 1, Math.ceil((peakFreqHz + 0.36) / df));
-      let wSum = 0.0;
-      let wfSum = 0.0;
-      for (let k = cLo; k <= cHi; k++) {
-        const freq = k * df;
-        if (freq >= 0.60 && freq <= 3.25 && this.power[k] > 0.12 * maxPower) {
-          wSum += this.power[k];
-          wfSum += this.power[k] * freq;
+    if (peakFreqHz >= 1.40) {
+      const kLo = Math.max(1, Math.floor(Math.max(1.05, peakFreqHz - 0.30) / df));
+      const kHi = Math.min(halfN - 2, Math.ceil((peakFreqHz + 0.30) / df));
+      let hasLeftSideband = false;
+      let hasRightSideband = false;
+      for (let k = kLo; k <= kHi; k++) {
+        if (
+          Math.abs(k - peakBin) >= 4 &&
+          this.power[k] > 0.28 * maxPower &&
+          this.power[k] >= this.power[k - 1] &&
+          this.power[k] >= this.power[k + 1]
+        ) {
+          if (k < peakBin) hasLeftSideband = true;
+          else hasRightSideband = true;
         }
       }
-      if (wSum > 0.0) {
-        fCardiac = wfSum / wSum;
+
+      if (hasLeftSideband && hasRightSideband) {
+        const cLo = Math.max(1, Math.floor(Math.max(1.05, peakFreqHz - 0.28) / df));
+        const cHi = Math.min(halfN - 1, Math.ceil((peakFreqHz + 0.28) / df));
+        let wSum = 0.0;
+        let wfSum = 0.0;
+        for (let k = cLo; k <= cHi; k++) {
+          const freq = k * df;
+          if (freq >= 1.05 && freq <= 3.25 && this.power[k] > 0.14 * maxPower) {
+            wSum += this.power[k];
+            wfSum += this.power[k] * freq;
+          }
+        }
+        if (wSum > 0.0) {
+          const candidate = wfSum / wSum;
+          if (Math.abs(candidate - peakFreqHz) <= 0.16) {
+            fCardiac = candidate;
+          }
+        }
       }
     }
 
@@ -1305,7 +1392,8 @@ export class SignalQualityIndex {
         pTotal += p;
       }
 
-      if (Math.abs(freq - fCardiac) <= 0.30 || Math.abs(freq - fHarmonic) <= 0.30) {
+      const harmTol = Math.max(df * 1.2, 0.14);
+      if (Math.abs(freq - fCardiac) <= 0.30 || Math.abs(freq - fHarmonic) <= harmTol) {
         pSignal += p;
       } else if (freq >= 3.25 && freq <= 5.0) {
         pFlicker += p;
@@ -1390,8 +1478,12 @@ export function fuseHeartRateEstimates(
       return isRegular ? 0.35 * peakBpm + 0.65 * fftBpm : 0.20 * peakBpm + 0.80 * fftBpm;
     }
 
-    // If low-frequency artifact dragged moderate-SQI FFT below 62 BPM while 5+ IBIs are tightly locked >= 72 BPM
-    if (veryRegular && fftBpm < 62.0 && peakBpm >= 72.0 && sqi < 0.62) {
+    // If low-frequency head sway dragged FFT below 56-60 BPM while 4+ regular IBIs lock >= 66 BPM
+    const swayProtectedRegular =
+      isRegular ||
+      veryRegular ||
+      (ibiStats !== undefined && ibiStats.count >= 6 && ibiStats.coefficientOfVariation <= 0.18);
+    if (fftBpm < 60.0 && peakBpm >= 66.0 && swayProtectedRegular && sqi < 0.78) {
       return peakBpm;
     }
 

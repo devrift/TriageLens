@@ -413,10 +413,6 @@ export class FaceMeshEngine {
           // Hung WASM/WebGL send(): disable MediaPipe cleanly and fall back to optical tracking
           this.faceMeshInFlight = null;
           this.isMediaPipeDisabled = true;
-        } else if (this.lastValidLandmarks && this.missedLandmarkFrames < 5) {
-          // Previous WASM call is still finishing on slow hardware; reuse grace landmarks rather than crashing WASM
-          landmarks = this.lastValidLandmarks;
-          this.missedLandmarkFrames++;
         }
       }
 
@@ -545,7 +541,7 @@ export class FaceMeshEngine {
         if (this.missedLandmarkFrames === 0) {
           this.lastValidLandmarks = landmarks;
         }
-        const rawRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight);
+        const rawRgb = this.extractForeheadRgb(videoEl, landmarks, videoWidth, videoHeight, isFreshLandmarks);
         const rawLuma = 0.299 * rawRgb[0] + 0.587 * rawRgb[1] + 0.114 * rawRgb[2];
 
         const { effectiveRgb, effectiveLuma, boostActive } = this.applyHeadroomSafeChannelGain(
@@ -652,15 +648,16 @@ export class FaceMeshEngine {
         sumR += pr;
         sumG += pg;
         sumB += pb;
-        // Filter out dark hair/eyebrows, clipped glare highlights, and cool non-skin background corners
+        // Filter out dark hair/eyebrows, clipped glare highlights, and strong non-skin background corners
+        // Wide margins (0.88 / 1.12) prevent binary threshold popping under cool LED or display glare
         if (
           pr < 252 &&
           pg < 250 &&
           pb < 248 &&
           pr + pg + pb > 45 &&
-          pr >= pg * 0.94 &&
-          pr >= pb * 0.98 &&
-          pg <= pr * 1.06
+          pr >= pg * 0.88 &&
+          pr >= pb * 0.88 &&
+          pg <= pr * 1.12
         ) {
           skinR += pr;
           skinG += pg;
@@ -810,8 +807,27 @@ export class FaceMeshEngine {
     videoHeight: number,
     insetXPct: number,
     insetYPct: number,
-    smoothBox?: { minX: number; maxX: number; minY: number; maxY: number; active: boolean }
+    smoothBox?: { minX: number; maxX: number; minY: number; maxY: number; active: boolean },
+    updateSmoothBox: boolean = true
   ): [number, number, number] | null {
+    if (smoothBox && smoothBox.active && !updateSmoothBox) {
+      const smWidth = Math.max(0, smoothBox.maxX - smoothBox.minX);
+      const smHeight = Math.max(0, smoothBox.maxY - smoothBox.minY);
+      const insetX = smWidth > 10 ? Math.round(smWidth * insetXPct) : 0;
+      const insetY = smHeight > 10 ? Math.round(smHeight * insetYPct) : 0;
+      const clampedMinX = Math.max(0, Math.min(videoWidth - 2, Math.floor(smoothBox.minX + insetX)));
+      const clampedMaxX = Math.max(clampedMinX + 2, Math.min(videoWidth, Math.ceil(smoothBox.maxX - insetX)));
+      const clampedMinY = Math.max(0, Math.min(videoHeight - 2, Math.floor(smoothBox.minY + insetY)));
+      const clampedMaxY = Math.max(clampedMinY + 2, Math.min(videoHeight, Math.ceil(smoothBox.maxY - insetY)));
+      return this.sampleRoiMeanRgb(
+        videoEl,
+        clampedMinX,
+        clampedMinY,
+        clampedMaxX - clampedMinX,
+        clampedMaxY - clampedMinY
+      );
+    }
+
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let minY = Number.POSITIVE_INFINITY;
@@ -887,7 +903,8 @@ export class FaceMeshEngine {
     videoEl: HTMLVideoElement,
     landmarks: NormalizedLandmark[],
     videoWidth: number,
-    videoHeight: number
+    videoHeight: number,
+    updateSmoothBox: boolean = true
   ): [number, number, number] {
     if (!this.offscreenCanvas || !this.offscreenCtx || videoWidth <= 1 || videoHeight <= 1) {
       return [0, 0, 0];
@@ -901,7 +918,8 @@ export class FaceMeshEngine {
       videoHeight,
       0.10,
       0.12,
-      this.smoothForeheadBox
+      this.smoothForeheadBox,
+      updateSmoothBox
     );
     if (!foreheadRgb) {
       return [0, 0, 0];
@@ -913,7 +931,7 @@ export class FaceMeshEngine {
     let accumG = foreheadRgb[1] * 0.45;
     let accumB = foreheadRgb[2] * 0.45;
 
-    // Incorporate malar cheeks when illumination matches forehead cleanly (2-3x stronger rPPG perfusion)
+    // Incorporate malar cheeks with smooth shadow-tapered weighting (no hard binary step discontinuities)
     const leftCheek = this.extractRegionMeanRgb(
       videoEl,
       landmarks,
@@ -922,16 +940,21 @@ export class FaceMeshEngine {
       videoHeight,
       0.08,
       0.08,
-      this.smoothLeftCheekBox
+      this.smoothLeftCheekBox,
+      updateSmoothBox
     );
     let leftLuma = -1;
     if (leftCheek) {
       leftLuma = 0.299 * leftCheek[0] + 0.587 * leftCheek[1] + 0.114 * leftCheek[2];
-      if (leftLuma > 20 && Math.abs(leftLuma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
-        accumR += leftCheek[0] * 0.275;
-        accumG += leftCheek[1] * 0.275;
-        accumB += leftCheek[2] * 0.275;
-        weightSum += 0.275;
+      if (leftLuma > 18) {
+        const relDiff = Math.abs(leftLuma - foreheadLuma) / Math.max(foreheadLuma, 40);
+        const wLeft = relDiff <= 0.25 ? 0.275 : relDiff < 0.48 ? 0.275 * ((0.48 - relDiff) / 0.23) : 0;
+        if (wLeft > 0.01) {
+          accumR += leftCheek[0] * wLeft;
+          accumG += leftCheek[1] * wLeft;
+          accumB += leftCheek[2] * wLeft;
+          weightSum += wLeft;
+        }
       }
     }
 
@@ -943,16 +966,21 @@ export class FaceMeshEngine {
       videoHeight,
       0.08,
       0.08,
-      this.smoothRightCheekBox
+      this.smoothRightCheekBox,
+      updateSmoothBox
     );
     let rightLuma = -1;
     if (rightCheek) {
       rightLuma = 0.299 * rightCheek[0] + 0.587 * rightCheek[1] + 0.114 * rightCheek[2];
-      if (rightLuma > 20 && Math.abs(rightLuma - foreheadLuma) <= Math.max(25, foreheadLuma * 0.35)) {
-        accumR += rightCheek[0] * 0.275;
-        accumG += rightCheek[1] * 0.275;
-        accumB += rightCheek[2] * 0.275;
-        weightSum += 0.275;
+      if (rightLuma > 18) {
+        const relDiff = Math.abs(rightLuma - foreheadLuma) / Math.max(foreheadLuma, 40);
+        const wRight = relDiff <= 0.25 ? 0.275 : relDiff < 0.48 ? 0.275 * ((0.48 - relDiff) / 0.23) : 0;
+        if (wRight > 0.01) {
+          accumR += rightCheek[0] * wRight;
+          accumG += rightCheek[1] * wRight;
+          accumB += rightCheek[2] * wRight;
+          weightSum += wRight;
+        }
       }
     }
 

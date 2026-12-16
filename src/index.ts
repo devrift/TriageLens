@@ -24,6 +24,7 @@ export { FingerEngine } from './core/FingerEngine';
 export {
   BiquadFilter,
   BiquadCascade,
+  GreenRedDiff,
   PlaneOrthogonalToSkin,
   PeakDetector,
   SignalQualityIndex,
