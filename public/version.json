@@ -1,15 +1,14 @@
 {
-  "version": "1.2.8",
-  "versionCode": 14,
-  "releaseDate": "2026-12-15",
+  "version": "1.2.9",
+  "versionCode": 15,
+  "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.8 Available",
+  "title": "TriageLens v1.2.9 Available",
   "releaseNotes": [
-    "Restored the classic landing website",
-    "Required onboarding with profile and an animated 4-step tutorial",
-    "Profile setup now asks for name, age, and sex",
-    "Gentle vibration on scan start and result"
+    "Refined monochrome OLED Liquid Glass visuals with reduced color overload",
+    "Redesigned onboarding into focused 1-card-per-page steps (Welcome, Name, Age, Gender, Guide) with concise copy",
+    "Added directional spring morph animations across onboarding, landing 3D stage, and live scanner cards"
   ]
 }

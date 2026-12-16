@@ -53,8 +53,8 @@ export class UpdateService {
   private static readonly LOCAL_MANIFEST_URL = '/version.json';
   private static readonly DEFAULT_APK_URL = 'https://tagemeds.vercel.app/triage-lens.apk';
   private static readonly MANIFEST_FETCH_TIMEOUT_MS = 8000;
-  private static currentVersion = '1.2.8';
-  private static currentVersionCode = 14;
+  private static currentVersion = '1.2.9';
+  private static currentVersionCode = 15;
 
   public static isNativeAndroid(): boolean {
     if (typeof window !== 'undefined' && !!window.AndroidAppUpdater) {

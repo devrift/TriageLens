@@ -406,158 +406,230 @@
 
         <!-- STEP 1: Welcome -->
         <section id="onboarding-step-1" class="onboarding-step">
-          <div class="ob-badge">Welcome</div>
-          <h2 id="ob-title-1">Your phone is now a <span class="serif-accent">wellness scanner.</span></h2>
-          <p class="ob-sub">TriageLens reads small color changes in your camera image and turns them into simple wellness numbers. No extra hardware, no account, no cost.</p>
-          <div class="ob-hero-visual" aria-hidden="true">
-            <span class="ob-hero-ring r1"></span>
-            <span class="ob-hero-ring r2"></span>
-            <span class="ob-hero-ring r3"></span>
-            <svg class="ob-hero-wave" viewBox="0 0 260 60" preserveAspectRatio="none">
-              <path class="ob-hero-wave-glow" d="M0 32 H48 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H130 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H260" />
-              <path class="ob-hero-wave-line" d="M0 32 H48 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H130 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H260" />
-            </svg>
+          <div class="ob-card-body">
+            <div class="ob-badge">Welcome</div>
+            <h2 id="ob-title-1">Optical Vitals. <span class="serif-accent">Zero Friction.</span></h2>
+            <p class="ob-sub">Pulse, breathing, and symmetry on your phone.</p>
+            <div class="ob-hero-visual" aria-hidden="true">
+              <span class="ob-hero-ring r1"></span>
+              <span class="ob-hero-ring r2"></span>
+              <span class="ob-hero-ring r3"></span>
+              <svg class="ob-hero-wave" viewBox="0 0 260 60" preserveAspectRatio="none">
+                <path class="ob-hero-wave-glow" d="M0 32 H48 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H130 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H260" />
+                <path class="ob-hero-wave-line" d="M0 32 H48 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H130 l8 -3 l6 6 l9 -22 l10 34 l8 -24 l7 9 H260" />
+              </svg>
+              <div class="ob-pill-strip">
+                <span class="ob-mini-pill">15s Scan</span>
+                <span class="ob-mini-pill">100% On-Device</span>
+                <span class="ob-mini-pill">Zero Frames Sent</span>
+              </div>
+            </div>
           </div>
-          <ul class="ob-feature-list">
-            <li>
-              <span class="ob-feature-ico" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>
-              </span>
-              <span><strong>Pulse, breathing, and HRV</strong>Measured from your face or finger in about 15 seconds.</span>
-            </li>
-            <li>
-              <span class="ob-feature-ico" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg>
-              </span>
-              <span><strong>Private by design</strong>Camera frames stay on your phone. Nothing is uploaded.</span>
-            </li>
-            <li>
-              <span class="ob-feature-ico" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
-              </span>
-              <span><strong>Clear guidance</strong>Plain-language tips after every scan, with a safety floor for high values.</span>
-            </li>
-          </ul>
-          <p class="ob-required-note">Setup takes about a minute. Finish all 3 steps to start scanning.</p>
           <div class="ob-actions">
             <button id="ob-start" class="primary-scan-pill" type="button">Get Started</button>
           </div>
         </section>
 
-        <!-- STEP 2: Profile (required) -->
+        <!-- STEP 2: Name (1 Card) -->
         <section id="onboarding-step-2" class="onboarding-step" hidden>
-          <div class="ob-badge">Step 2 · Required</div>
-          <h2 id="ob-title-2">Set up your <span class="serif-accent">profile.</span></h2>
-          <p class="ob-sub">All fields are required. This helps label your scans and keep your personal baseline. It stays on this device only and is never sent to the AI or any server.</p>
-          <label class="ob-field">
-            <span>Name</span>
-            <input id="ob-name" type="text" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Your first name" required />
-          </label>
-          <div class="ob-row">
+          <div class="ob-card-body">
+            <div class="ob-badge">Profile · 1 of 3</div>
+            <h2 id="ob-title-2">What&apos;s your <span class="serif-accent">name?</span></h2>
+            <p class="ob-sub">Labels scans and baselines on this device.</p>
+
+            <div class="ob-focal-stage" aria-hidden="true">
+              <div class="ob-avatar-orb" id="ob-name-initial">T</div>
+              <div class="ob-focal-meta">
+                <span class="ob-focal-k">Device Profile</span>
+                <span class="ob-focal-v" id="ob-name-preview">Prepared for you</span>
+              </div>
+            </div>
+
             <label class="ob-field">
-              <span>Age</span>
-              <input id="ob-age" type="number" min="1" max="120" inputmode="numeric" placeholder="e.g. 34" required />
+              <input id="ob-name" type="text" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="First name" required />
             </label>
-            <label class="ob-field">
-              <span>Sex</span>
-              <select id="ob-sex" required>
-                <option value="" selected>Select one</option>
-                <option value="female">Female</option>
-                <option value="male">Male</option>
-                <option value="other">Other</option>
-                <option value="prefer_not">Prefer not to say</option>
-              </select>
-            </label>
+            <p id="ob-error-name" class="ob-error" role="alert" hidden></p>
           </div>
-          <p id="ob-error" class="ob-error" role="alert" hidden></p>
           <div class="ob-actions">
-            <button id="ob-profile-back" class="ob-back" type="button">Back</button>
-            <button id="ob-profile-next" class="primary-scan-pill" type="button">Continue</button>
+            <button id="ob-name-back" class="ob-back" type="button">Back</button>
+            <button id="ob-name-next" class="primary-scan-pill" type="button">Continue</button>
           </div>
         </section>
 
-        <!-- STEP 3: Animated Tutorial (required, 4 slides) -->
+        <!-- STEP 3: Age (1 Card) -->
         <section id="onboarding-step-3" class="onboarding-step" hidden>
-          <div class="ob-badge">Step 3 · Required tutorial</div>
-          <h2 id="ob-title-3">Get a <span class="serif-accent">clean scan.</span></h2>
-          <p class="ob-sub">Follow these 4 short steps. They make your reading more accurate.</p>
+          <div class="ob-card-body">
+            <div class="ob-badge">Profile · 2 of 3</div>
+            <h2 id="ob-title-3">How old <span class="serif-accent">are you?</span></h2>
+            <p class="ob-sub">Used locally for resting heart-rate context.</p>
 
-          <div class="ob-tutorial-stage">
-            <article class="ob-slide" data-ob-slide="1">
-              <div class="ob-demo ob-demo-face" aria-hidden="true">
-                <span class="ob-demo-tag">How it looks</span>
-                <div class="ob-demo-phone">
-                  <span class="ob-corner tl"></span><span class="ob-corner tr"></span><span class="ob-corner bl"></span><span class="ob-corner br"></span>
-                  <div class="ob-demo-face">
-                    <span class="ob-face-head"></span>
-                    <span class="ob-face-eye l"></span><span class="ob-face-eye r"></span>
-                    <span class="ob-face-mouth"></span>
-                    <span class="ob-mesh-dot d1"></span><span class="ob-mesh-dot d2"></span><span class="ob-mesh-dot d3"></span><span class="ob-mesh-dot d4"></span><span class="ob-mesh-dot d5"></span><span class="ob-mesh-dot d6"></span>
-                  </div>
-                  <span class="ob-scan-beam"></span>
-                </div>
-                <div class="ob-demo-side">
-                  <span class="ob-demo-chip">Face scan</span>
-                  <span class="ob-demo-meter"><i></i></span>
-                </div>
+            <div class="ob-focal-stage" aria-hidden="true">
+              <div class="ob-age-dial" id="ob-age-dial">
+                <span class="ob-age-num" id="ob-age-preview">--</span>
               </div>
-              <h3><span class="ob-slide-num">1</span> Face scan</h3>
-              <p>Hold the phone 30 to 40 cm from your face. Keep your whole face inside the corners and look at the camera.</p>
-            </article>
+              <div class="ob-focal-meta">
+                <span class="ob-focal-k">Age Baseline</span>
+                <span class="ob-focal-v" id="ob-age-bracket">Tap a preset or enter age</span>
+              </div>
+            </div>
 
-            <article class="ob-slide" data-ob-slide="2" hidden>
-              <div class="ob-demo ob-demo-finger" aria-hidden="true">
-                <span class="ob-demo-tag">How it looks</span>
-                <div class="ob-demo-lens">
-                  <span class="ob-torch-ring r1"></span>
-                  <span class="ob-torch-ring r2"></span>
-                  <span class="ob-finger-tip"></span>
-                  <span class="ob-lens-flash"></span>
-                </div>
-                <svg class="ob-demo-wave" viewBox="0 0 140 36" preserveAspectRatio="none">
-                  <path d="M0 20 H22 l5 -2 l4 4 l6 -14 l7 22 l5 -14 l4 6 H70 l5 -2 l4 4 l6 -14 l7 22 l5 -14 l4 6 H140" />
+            <label class="ob-field">
+              <input id="ob-age" type="number" min="1" max="120" inputmode="numeric" placeholder="Enter age (1–120)" required />
+            </label>
+
+            <div class="ob-quick-row" aria-label="Quick age presets">
+              <button type="button" class="ob-quick-chip" data-age="20">20</button>
+              <button type="button" class="ob-quick-chip" data-age="28">28</button>
+              <button type="button" class="ob-quick-chip" data-age="35">35</button>
+              <button type="button" class="ob-quick-chip" data-age="45">45</button>
+              <button type="button" class="ob-quick-chip" data-age="60">60</button>
+            </div>
+            <p id="ob-error-age" class="ob-error" role="alert" hidden></p>
+          </div>
+          <div class="ob-actions">
+            <button id="ob-age-back" class="ob-back" type="button">Back</button>
+            <button id="ob-age-next" class="primary-scan-pill" type="button">Continue</button>
+          </div>
+        </section>
+
+        <!-- STEP 4: Gender (1 Card) -->
+        <section id="onboarding-step-4" class="onboarding-step" hidden>
+          <div class="ob-card-body">
+            <div class="ob-badge">Profile · 3 of 3</div>
+            <h2 id="ob-title-4">Your <span class="serif-accent">gender?</span></h2>
+            <p class="ob-sub">Kept strictly private on this device.</p>
+
+            <select id="ob-sex" hidden aria-hidden="true">
+              <option value="" selected>Select one</option>
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+              <option value="other">Other</option>
+              <option value="prefer_not">Prefer not to say</option>
+            </select>
+
+            <div class="ob-sex-grid" role="radiogroup" aria-label="Gender">
+              <button type="button" class="ob-sex-tile" data-sex="female" role="radio" aria-checked="false">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <circle cx="12" cy="9" r="5"/>
+                  <path d="M12 14v7"/><path d="M9 18h6"/>
                 </svg>
-              </div>
-              <h3><span class="ob-slide-num">2</span> Finger scan</h3>
-              <p>Cover the rear camera and flash fully with one fingertip. Do not press hard. Keep the finger still.</p>
-            </article>
-
-            <article class="ob-slide" data-ob-slide="3" hidden>
-              <div class="ob-demo ob-demo-calm" aria-hidden="true">
-                <div class="ob-demo-sun"><span class="ob-sun-core"></span><span class="ob-sun-rays"></span></div>
-                <div class="ob-demo-breath">
-                  <span class="ob-breath-ring r1"></span><span class="ob-breath-ring r2"></span>
-                  <span class="ob-breath-text">Breathe slow</span>
-                </div>
-              </div>
-              <h3><span class="ob-slide-num">3</span> Good light, still body</h3>
-              <p>Sit in even light. Avoid strong backlight, moving, and talking. A steady 15-second scan gives the best signal.</p>
-            </article>
-
-            <article class="ob-slide" data-ob-slide="4" hidden>
-              <div class="ob-demo ob-demo-result" aria-hidden="true">
-                <span class="ob-demo-tag">Example</span>
-                <div class="ob-demo-report">
-                  <div class="ob-report-top">
-                    <span class="ob-report-label">Pulse</span>
-                    <span class="ob-report-check">✓</span>
-                  </div>
-                  <div class="ob-report-line">
-                    <svg class="ob-demo-wave" viewBox="0 0 160 32" preserveAspectRatio="none">
-                      <path d="M0 18 H28 l6 -2 l4 4 l7 -16 l8 26 l5 -16 l5 6 H90 l6 -2 l4 4 l7 -16 l8 26 l5 -16 l5 6 H160" />
-                    </svg>
-                  </div>
-                  <div class="ob-report-bars"><span></span><span></span><span></span><span></span><span></span></div>
-                </div>
-              </div>
-              <h3><span class="ob-slide-num">4</span> Read the result</h3>
-              <p>If a value is high, the app shows a clear safety tip. A weak scan shows an invalid result instead of a made-up number.</p>
-            </article>
+                <span>Female</span>
+              </button>
+              <button type="button" class="ob-sex-tile" data-sex="male" role="radio" aria-checked="false">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <circle cx="10" cy="14" r="5"/>
+                  <path d="M14 10l6-6"/><path d="M15 4h5v5"/>
+                </svg>
+                <span>Male</span>
+              </button>
+              <button type="button" class="ob-sex-tile" data-sex="other" role="radio" aria-checked="false">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <circle cx="12" cy="12" r="5"/>
+                  <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+                </svg>
+                <span>Other</span>
+              </button>
+              <button type="button" class="ob-sex-tile" data-sex="prefer_not" role="radio" aria-checked="false">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <rect x="4" y="4" width="16" height="16" rx="5"/>
+                  <path d="M9 12h6"/>
+                </svg>
+                <span>Prefer not to say</span>
+              </button>
+            </div>
+            <p id="ob-error-sex" class="ob-error" role="alert" hidden></p>
           </div>
-          <div class="ob-tutorial-dots" aria-hidden="true">
-            <span class="ob-dot active"></span><span class="ob-dot"></span><span class="ob-dot"></span><span class="ob-dot"></span>
+          <div class="ob-actions">
+            <button id="ob-gender-back" class="ob-back" type="button">Back</button>
+            <button id="ob-gender-next" class="primary-scan-pill" type="button">Continue</button>
           </div>
-          <div class="ob-disclaimer">Screening and wellness use only. TriageLens is not a medical device and does not diagnose illness. If you feel very unwell, call your local emergency number now.</div>
+        </section>
+
+        <!-- STEP 5: Animated Tutorial (4 concise visual slides) -->
+        <section id="onboarding-step-5" class="onboarding-step" hidden>
+          <div class="ob-card-body">
+            <div class="ob-badge">Quick Guide</div>
+            <h2 id="ob-title-5">Ready to <span class="serif-accent">scan.</span></h2>
+
+            <div class="ob-tutorial-stage">
+              <article class="ob-slide" data-ob-slide="1">
+                <div class="ob-demo ob-demo-face" aria-hidden="true">
+                  <span class="ob-demo-tag">Front Camera</span>
+                  <div class="ob-demo-phone">
+                    <span class="ob-corner tl"></span><span class="ob-corner tr"></span><span class="ob-corner bl"></span><span class="ob-corner br"></span>
+                    <div class="ob-demo-face">
+                      <span class="ob-face-head"></span>
+                      <span class="ob-face-eye l"></span><span class="ob-face-eye r"></span>
+                      <span class="ob-face-mouth"></span>
+                      <span class="ob-mesh-dot d1"></span><span class="ob-mesh-dot d2"></span><span class="ob-mesh-dot d3"></span><span class="ob-mesh-dot d4"></span><span class="ob-mesh-dot d5"></span><span class="ob-mesh-dot d6"></span>
+                    </div>
+                    <span class="ob-scan-beam"></span>
+                  </div>
+                  <div class="ob-demo-side">
+                    <span class="ob-demo-chip">Face rPPG</span>
+                    <span class="ob-demo-meter"><i></i></span>
+                  </div>
+                </div>
+                <h3><span class="ob-slide-num">1</span> Face scan</h3>
+                <p>Center your face 35 cm away inside the frame.</p>
+              </article>
+
+              <article class="ob-slide" data-ob-slide="2" hidden>
+                <div class="ob-demo ob-demo-finger" aria-hidden="true">
+                  <span class="ob-demo-tag">Rear Lens</span>
+                  <div class="ob-demo-lens">
+                    <span class="ob-torch-ring r1"></span>
+                    <span class="ob-torch-ring r2"></span>
+                    <span class="ob-finger-tip"></span>
+                    <span class="ob-lens-flash"></span>
+                  </div>
+                  <svg class="ob-demo-wave" viewBox="0 0 140 36" preserveAspectRatio="none">
+                    <path d="M0 20 H22 l5 -2 l4 4 l6 -14 l7 22 l5 -14 l4 6 H70 l5 -2 l4 4 l6 -14 l7 22 l5 -14 l4 6 H140" />
+                  </svg>
+                </div>
+                <h3><span class="ob-slide-num">2</span> Finger scan</h3>
+                <p>Rest a fingertip lightly over camera and flash.</p>
+              </article>
+
+              <article class="ob-slide" data-ob-slide="3" hidden>
+                <div class="ob-demo ob-demo-calm" aria-hidden="true">
+                  <div class="ob-demo-sun"><span class="ob-sun-core"></span><span class="ob-sun-rays"></span></div>
+                  <div class="ob-demo-breath">
+                    <span class="ob-breath-ring r1"></span><span class="ob-breath-ring r2"></span>
+                    <span class="ob-breath-text">Steady · 15s</span>
+                  </div>
+                </div>
+                <h3><span class="ob-slide-num">3</span> Light &amp; stillness</h3>
+                <p>Face even light and hold still for 15 seconds.</p>
+              </article>
+
+              <article class="ob-slide" data-ob-slide="4" hidden>
+                <div class="ob-demo ob-demo-result" aria-hidden="true">
+                  <span class="ob-demo-tag">Live Output</span>
+                  <div class="ob-demo-report">
+                    <div class="ob-report-top">
+                      <span class="ob-report-label">Verified Signal</span>
+                      <span class="ob-report-check">✓</span>
+                    </div>
+                    <div class="ob-report-line">
+                      <svg class="ob-demo-wave" viewBox="0 0 160 32" preserveAspectRatio="none">
+                        <path d="M0 18 H28 l6 -2 l4 4 l7 -16 l8 26 l5 -16 l5 6 H90 l6 -2 l4 4 l7 -16 l8 26 l5 -16 l5 6 H160" />
+                      </svg>
+                    </div>
+                    <div class="ob-report-bars"><span></span><span></span><span></span><span></span><span></span></div>
+                  </div>
+                </div>
+                <h3><span class="ob-slide-num">4</span> Honest readings</h3>
+                <p>Weak signals show N/A instead of guessing numbers.</p>
+              </article>
+            </div>
+
+            <div class="ob-tutorial-dots" aria-hidden="true">
+              <span class="ob-dot active"></span><span class="ob-dot"></span><span class="ob-dot"></span><span class="ob-dot"></span>
+            </div>
+            <div class="ob-disclaimer">Wellness screening only · Not a medical device.</div>
+          </div>
+
           <div class="ob-actions">
             <button id="ob-tutorial-back" class="ob-back" type="button">Back</button>
             <button id="ob-tut-next" class="primary-scan-pill" type="button">Next</button>
@@ -861,7 +933,7 @@
             <div class="diag-row-title">App Updates</div>
             <div class="diag-kv-row">
               <span class="diag-k">Version</span>
-              <span id="update-current-version" class="diag-v">v1.2.3</span>
+              <span id="update-current-version" class="diag-v">v1.2.9</span>
             </div>
             <div class="diag-kv-row" id="update-permission-row">
               <span class="diag-k">Install Permission</span>

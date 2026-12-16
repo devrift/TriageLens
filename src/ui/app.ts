@@ -238,13 +238,25 @@ class TriageAppUI {
       1: document.getElementById('onboarding-step-1') as HTMLElement,
       2: document.getElementById('onboarding-step-2') as HTMLElement,
       3: document.getElementById('onboarding-step-3') as HTMLElement,
+      4: document.getElementById('onboarding-step-4') as HTMLElement,
+      5: document.getElementById('onboarding-step-5') as HTMLElement,
     };
     const stepLabel = document.getElementById('onboarding-step-label');
     const progressFill = document.getElementById('onboarding-progress-fill');
     const nameInput = document.getElementById('ob-name') as HTMLInputElement | null;
+    const nameInitialEl = document.getElementById('ob-name-initial');
+    const namePreviewEl = document.getElementById('ob-name-preview');
     const ageInput = document.getElementById('ob-age') as HTMLInputElement | null;
+    const ageDialEl = document.getElementById('ob-age-dial');
+    const agePreviewEl = document.getElementById('ob-age-preview');
+    const ageBracketEl = document.getElementById('ob-age-bracket');
+    const ageQuickChips = Array.from(overlay.querySelectorAll<HTMLButtonElement>('.ob-quick-chip'));
     const sexSelect = document.getElementById('ob-sex') as HTMLSelectElement | null;
-    const errorEl = document.getElementById('ob-error');
+    const sexTiles = Array.from(overlay.querySelectorAll<HTMLButtonElement>('.ob-sex-tile'));
+    const errorNameEl = document.getElementById('ob-error-name');
+    const errorAgeEl = document.getElementById('ob-error-age');
+    const errorSexEl = document.getElementById('ob-error-sex');
+    const genderNextBtn = document.getElementById('ob-gender-next');
     const summaryName = document.getElementById('profile-summary-name');
     const summaryAge = document.getElementById('profile-summary-age');
     const summarySex = document.getElementById('profile-summary-sex');
@@ -264,8 +276,17 @@ class TriageAppUI {
       prefer_not: 'Prefer not to say',
     };
 
+    const stepLabels: Record<number, string> = {
+      1: 'Welcome',
+      2: '1 / 3 · Name',
+      3: '2 / 3 · Age',
+      4: '3 / 3 · Gender',
+      5: 'Guide',
+    };
+
     let profile = loadUserProfile();
     let fromSettings = false;
+    let currentStep = 1;
     let tutorialSlide = 1;
 
     const renderSummary = () => {
@@ -275,19 +296,63 @@ class TriageAppUI {
       if (profileLine) profileLine.textContent = profile.name ? `Prepared for ${profile.name}` : '';
     };
 
+    const syncNameVisuals = () => {
+      const clean = sanitizeProfileName(nameInput?.value ?? '');
+      if (nameInitialEl) nameInitialEl.textContent = clean ? clean.charAt(0).toUpperCase() : 'T';
+      if (namePreviewEl) namePreviewEl.textContent = clean ? `Prepared for ${clean}` : 'Prepared for you';
+    };
+
+    const syncAgeVisuals = () => {
+      const parsed = sanitizeProfileAge(ageInput?.value.trim() ?? '');
+      if (agePreviewEl) agePreviewEl.textContent = parsed !== null ? String(parsed) : '--';
+      if (ageBracketEl) {
+        if (parsed === null) ageBracketEl.textContent = 'Tap a preset or enter age';
+        else if (parsed < 18) ageBracketEl.textContent = 'Youth baseline (under 18)';
+        else if (parsed < 40) ageBracketEl.textContent = `Adult · ${parsed} years`;
+        else if (parsed < 65) ageBracketEl.textContent = `Mature adult · ${parsed} years`;
+        else ageBracketEl.textContent = `Senior · ${parsed} years`;
+      }
+      if (ageDialEl) {
+        const deg = parsed !== null ? Math.round((parsed / 100) * 320) : 0;
+        ageDialEl.style.setProperty('--age-deg', `${deg}deg`);
+      }
+      ageQuickChips.forEach((chip) => {
+        const val = Number(chip.getAttribute('data-age'));
+        chip.classList.toggle('active', parsed !== null && val === parsed);
+      });
+    };
+
+    const syncSexVisuals = (val: ProfileSex) => {
+      if (sexSelect) sexSelect.value = val;
+      sexTiles.forEach((tile) => {
+        const selected = tile.getAttribute('data-sex') === val;
+        tile.classList.toggle('active', selected);
+        tile.setAttribute('aria-checked', String(selected));
+      });
+    };
+
     const prefillInputs = () => {
       if (nameInput) nameInput.value = profile.name;
       if (ageInput) ageInput.value = profile.age !== null ? String(profile.age) : '';
-      if (sexSelect) sexSelect.value = profile.sex;
+      syncNameVisuals();
+      syncAgeVisuals();
+      syncSexVisuals(profile.sex);
     };
 
-    const showError = (message: string) => {
-      if (!errorEl) return;
-      errorEl.textContent = message;
-      errorEl.hidden = false;
+    const clearAllErrors = () => {
+      if (errorNameEl) errorNameEl.hidden = true;
+      if (errorAgeEl) errorAgeEl.hidden = true;
+      if (errorSexEl) errorSexEl.hidden = true;
     };
 
-    const showTutorialSlide = (index: number) => {
+    const showFieldError = (el: HTMLElement | null, message: string) => {
+      if (!el) return;
+      el.textContent = message;
+      el.hidden = false;
+      this.haptic([12, 40, 12]);
+    };
+
+    const showTutorialSlide = (index: number, dir: 'forward' | 'back' = 'forward') => {
       tutorialSlide = Math.min(totalSlides, Math.max(1, index));
       slides.forEach((slide, i) => {
         slide.hidden = i + 1 !== tutorialSlide;
@@ -303,25 +368,39 @@ class TriageAppUI {
       if (finishBtn) finishBtn.hidden = tutorialSlide !== totalSlides;
       const activeSlide = slides[tutorialSlide - 1];
       if (activeSlide) {
-        activeSlide.classList.remove('ob-slide-in');
+        activeSlide.classList.remove('ob-slide-forward', 'ob-slide-back');
         void activeSlide.offsetWidth;
-        activeSlide.classList.add('ob-slide-in');
+        activeSlide.classList.add(dir === 'back' ? 'ob-slide-back' : 'ob-slide-forward');
       }
     };
 
-    const showStep = (step: number) => {
-      for (const key of [1, 2, 3]) {
-        steps[key].hidden = key !== step;
+    const showStep = (step: number, dir: 'forward' | 'back' = 'forward') => {
+      currentStep = step;
+      for (const key of [1, 2, 3, 4, 5]) {
+        const el = steps[key];
+        if (!el) continue;
+        el.hidden = key !== step;
+        if (key === step) {
+          el.classList.remove('ob-step-forward', 'ob-step-back');
+          void el.offsetWidth;
+          el.classList.add(dir === 'back' ? 'ob-step-back' : 'ob-step-forward');
+        }
       }
       if (stepLabel) {
-        stepLabel.textContent = step === 1 ? 'Welcome' : step === 2 ? 'Profile' : 'Tutorial';
+        stepLabel.textContent = stepLabels[step] ?? 'Setup';
       }
-      if (progressFill) progressFill.style.width = `${Math.round((step / 3) * 100)}%`;
-      if (errorEl) errorEl.hidden = true;
-      if (step === 2) setTimeout(() => nameInput?.focus(), 80);
-      if (step === 3) {
-        showTutorialSlide(1);
-        setTimeout(() => tutNext?.focus(), 80);
+      if (progressFill) {
+        progressFill.style.width = `${Math.round((step / 5) * 100)}%`;
+      }
+      if (genderNextBtn) {
+        genderNextBtn.textContent = fromSettings ? 'Save' : 'Continue';
+      }
+      clearAllErrors();
+      if (step === 2) setTimeout(() => nameInput?.focus(), 90);
+      if (step === 3) setTimeout(() => ageInput?.focus(), 90);
+      if (step === 5) {
+        showTutorialSlide(1, 'forward');
+        setTimeout(() => tutNext?.focus(), 90);
       }
       overlay.scrollTop = 0;
       this.haptic(10);
@@ -333,7 +412,7 @@ class TriageAppUI {
       prefillInputs();
       overlay.hidden = false;
       document.body.style.overflow = 'hidden';
-      showStep(step);
+      showStep(step, 'forward');
     };
 
     const closeOverlay = () => {
@@ -342,48 +421,113 @@ class TriageAppUI {
       renderSummary();
     };
 
-    const readProfileFromInputs = (): { ok: boolean; age: number | null; name: string; sex: ProfileSex } => {
+    const validateName = (): string | null => {
       const name = sanitizeProfileName(nameInput?.value ?? '');
       if (!name) {
-        showError('Please enter your first name to continue.');
+        showFieldError(errorNameEl, 'Enter your first name to continue.');
         nameInput?.focus();
-        this.haptic([12, 40, 12]);
-        return { ok: false, age: null, name: '', sex: '' };
+        return null;
       }
+      return name;
+    };
+
+    const validateAge = (): number | null => {
       const rawAge = ageInput?.value.trim() ?? '';
       const parsedAge = sanitizeProfileAge(rawAge);
       if (rawAge === '' || parsedAge === null) {
-        showError('Please enter an age between 1 and 120.');
+        showFieldError(errorAgeEl, 'Enter an age between 1 and 120.');
         ageInput?.focus();
-        this.haptic([12, 40, 12]);
-        return { ok: false, age: null, name: '', sex: '' };
+        return null;
       }
+      return parsedAge;
+    };
+
+    const validateSex = (): ProfileSex => {
       const sex = sanitizeProfileSex(sexSelect?.value ?? '');
       if (!sex) {
-        showError('Please choose one option for sex. Choose "Prefer not to say" if you prefer.');
-        sexSelect?.focus();
-        this.haptic([12, 40, 12]);
-        return { ok: false, age: null, name: '', sex: '' };
+        showFieldError(errorSexEl, 'Choose one option to continue.');
+        return '';
       }
-      if (errorEl) errorEl.hidden = true;
-      return { ok: true, age: parsedAge, name, sex };
+      return sex;
     };
 
-    const clearError = () => {
-      if (errorEl) errorEl.hidden = true;
+    const readAllProfileFields = (): { ok: boolean; name: string; age: number | null; sex: ProfileSex } => {
+      const name = validateName();
+      if (!name) {
+        showStep(2, 'back');
+        showFieldError(errorNameEl, 'Enter your first name to continue.');
+        return { ok: false, name: '', age: null, sex: '' };
+      }
+      const age = validateAge();
+      if (age === null) {
+        showStep(3, 'back');
+        showFieldError(errorAgeEl, 'Enter an age between 1 and 120.');
+        return { ok: false, name: '', age: null, sex: '' };
+      }
+      const sex = validateSex();
+      if (!sex) {
+        showStep(4, 'back');
+        showFieldError(errorSexEl, 'Choose one option to continue.');
+        return { ok: false, name: '', age: null, sex: '' };
+      }
+      return { ok: true, name, age, sex };
     };
-    nameInput?.addEventListener('input', clearError);
-    ageInput?.addEventListener('input', clearError);
-    sexSelect?.addEventListener('change', clearError);
 
-    document.getElementById('ob-start')?.addEventListener('click', () => showStep(2));
-    document.getElementById('ob-profile-back')?.addEventListener('click', () => {
-      if (fromSettings) closeOverlay();
-      else showStep(1);
+    nameInput?.addEventListener('input', () => {
+      clearAllErrors();
+      syncNameVisuals();
     });
 
-    document.getElementById('ob-profile-next')?.addEventListener('click', () => {
-      const inputs = readProfileFromInputs();
+    ageInput?.addEventListener('input', () => {
+      clearAllErrors();
+      syncAgeVisuals();
+    });
+
+    ageQuickChips.forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const val = chip.getAttribute('data-age');
+        if (val && ageInput) {
+          ageInput.value = val;
+          clearAllErrors();
+          syncAgeVisuals();
+          this.haptic(8);
+        }
+      });
+    });
+
+    sexTiles.forEach((tile) => {
+      tile.addEventListener('click', () => {
+        const val = sanitizeProfileSex(tile.getAttribute('data-sex'));
+        if (!val) return;
+        clearAllErrors();
+        syncSexVisuals(val);
+        this.haptic(10);
+      });
+    });
+
+    document.getElementById('ob-start')?.addEventListener('click', () => showStep(2, 'forward'));
+
+    document.getElementById('ob-name-back')?.addEventListener('click', () => {
+      if (fromSettings) closeOverlay();
+      else showStep(1, 'back');
+    });
+
+    document.getElementById('ob-name-next')?.addEventListener('click', () => {
+      if (!validateName()) return;
+      showStep(3, 'forward');
+    });
+
+    document.getElementById('ob-age-back')?.addEventListener('click', () => showStep(2, 'back'));
+
+    document.getElementById('ob-age-next')?.addEventListener('click', () => {
+      if (validateAge() === null) return;
+      showStep(4, 'forward');
+    });
+
+    document.getElementById('ob-gender-back')?.addEventListener('click', () => showStep(3, 'back'));
+
+    genderNextBtn?.addEventListener('click', () => {
+      const inputs = readAllProfileFields();
       if (!inputs.ok) return;
       profile = saveUserProfile({
         name: inputs.name,
@@ -393,25 +537,22 @@ class TriageAppUI {
       });
       renderSummary();
       if (fromSettings) closeOverlay();
-      else showStep(3);
+      else showStep(5, 'forward');
     });
 
     tutPrev?.addEventListener('click', () => {
-      if (tutorialSlide > 1) showTutorialSlide(tutorialSlide - 1);
+      if (tutorialSlide > 1) showTutorialSlide(tutorialSlide - 1, 'back');
       else if (fromSettings) closeOverlay();
-      else showStep(2);
+      else showStep(4, 'back');
     });
 
     tutNext?.addEventListener('click', () => {
-      if (tutorialSlide < totalSlides) showTutorialSlide(tutorialSlide + 1);
+      if (tutorialSlide < totalSlides) showTutorialSlide(tutorialSlide + 1, 'forward');
     });
 
     finishBtn?.addEventListener('click', () => {
-      const inputs = readProfileFromInputs();
-      if (!inputs.ok) {
-        showStep(2);
-        return;
-      }
+      const inputs = readAllProfileFields();
+      if (!inputs.ok) return;
       profile = saveUserProfile({
         name: inputs.name,
         age: inputs.age,
@@ -422,21 +563,22 @@ class TriageAppUI {
       closeOverlay();
     });
 
-    ageInput?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        document.getElementById('ob-profile-next')?.click();
-      }
-    });
     nameInput?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        ageInput?.focus();
+        document.getElementById('ob-name-next')?.click();
+      }
+    });
+
+    ageInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('ob-age-next')?.click();
       }
     });
 
     document.getElementById('btn-edit-profile')?.addEventListener('click', () => openOverlay(2, true));
-    document.getElementById('btn-replay-tutorial')?.addEventListener('click', () => openOverlay(3, true));
+    document.getElementById('btn-replay-tutorial')?.addEventListener('click', () => openOverlay(5, true));
 
     overlay.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && fromSettings) closeOverlay();
@@ -447,8 +589,11 @@ class TriageAppUI {
     if (!profile.onboarded) {
       openOverlay(1, false);
     } else if (!isProfileComplete(profile)) {
-      openOverlay(2, false);
+      if (!sanitizeProfileName(profile.name)) openOverlay(2, false);
+      else if (sanitizeProfileAge(profile.age) === null) openOverlay(3, false);
+      else openOverlay(4, false);
     }
+    void currentStep;
   }
 
   private loadPersistedSettings(): void {
