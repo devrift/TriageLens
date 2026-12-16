@@ -8,6 +8,7 @@ import {
   UniformRgbResampler,
 } from '../../core/DSPFilters';
 import { FaceMeshEngine } from '../../core/FaceMeshEngine';
+import { FingerEngine } from '../../core/FingerEngine';
 import { TriageCoordinator } from '../../core/TriageCoordinator';
 import type { VitalsTelemetry } from '../../types/triage';
 
@@ -520,5 +521,56 @@ describe('Real-World FaceMesh & Camera Artifact Stress Verification', () => {
     const est = fuseHeartRateEstimates(peak.getCurrentBpm(), rSq.peakFreqHz * 60.0, rSq.sqi, peak.getIbiStats());
     expect(Math.abs(est - 93.0)).toBeLessThan(1.5);
     engine.destroy();
+  });
+
+  it('extracts accurate BPM from FingerEngine when flash clips R=255 or green drops < 10 and accepts normal arm-length portrait framing', () => {
+    // 1. Everyday phone framing (5% area, near edges) must stay valid
+    const lms = buildAnatomicalLandmarks().map((p) => ({
+      x: 0.5 + (p.x - 0.5) * 0.45,
+      y: 0.5 + (p.y - 0.5) * 0.45,
+      z: 0,
+    }));
+    expect(FaceMeshEngine.validateMobilePortraitFraming(lms).isTrackingValid).toBe(true);
+
+    // 2. Real-phone Finger PPG where R clips at 255 or G dark-floors (< 10)
+    for (const scenario of ['clipped_red', 'dark_green'] as const) {
+      const finger = new FingerEngine();
+      const px = new Uint8ClampedArray(32 * 32 * 4);
+      let activeData = px;
+      (finger as any).offscreenCanvas = { width: 32, height: 32 };
+      (finger as any).offscreenCtx = {
+        drawImage: () => {},
+        getImageData: () => ({ data: activeData }),
+      };
+
+      const bandpass = BiquadFilter.createButterworthBandpass30Hz();
+      const peak = new PeakDetector();
+      const sqi = new SignalQualityIndex();
+
+      const targetBpm = 84.0;
+      const fs = 30.0;
+      for (let f = 0; f < 450; f++) {
+        const t = f / fs;
+        const pulse = Math.sin(2 * Math.PI * (targetBpm / 60.0) * t);
+        const rVal = scenario === 'clipped_red' ? 255 : Math.round(185 - 4.0 * pulse);
+        const gVal = scenario === 'clipped_red' ? Math.round(62 - 3.5 * pulse) : 4;
+        const bVal = scenario === 'clipped_red' ? 24 : 2;
+        for (let i = 0; i < px.length; i += 4) {
+          px[i] = rVal;
+          px[i + 1] = gVal;
+          px[i + 2] = bVal;
+          px[i + 3] = 255;
+        }
+        const res = finger.sampleFingerFrame({ readyState: 4, videoWidth: 320, videoHeight: 240 } as HTMLVideoElement);
+        expect(res.isFingerPlaced).toBe(true);
+        const fv = bandpass.process(res.signalValue);
+        sqi.push(fv);
+        peak.process(t * 1000.0, fv);
+      }
+      const ev = sqi.evaluate(fs);
+      const bpm = fuseHeartRateEstimates(peak.getCurrentBpm(), ev.peakFreqHz * 60.0, ev.sqi, peak.getIbiStats());
+      expect(Math.abs(bpm - targetBpm)).toBeLessThan(1.5);
+      finger.destroy();
+    }
   });
 });

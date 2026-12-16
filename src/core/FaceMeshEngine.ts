@@ -1010,13 +1010,13 @@ export class FaceMeshEngine {
       if (lm.y > maxY) maxY = lm.y;
     }
 
-    if (minX < 0.015 || maxX > 0.985 || minY < 0.015 || maxY > 0.985) {
+    if (minX < 0.008 || maxX > 0.992 || minY < 0.008 || maxY > 0.992) {
       return { isTrackingValid: false, reason: 'BORDER_VIOLATION' };
     }
 
     const width = Math.max(0, maxX - minX);
     const height = Math.max(0, maxY - minY);
-    if (width * height < 0.08) {
+    if (width * height < 0.04) {
       return { isTrackingValid: false, reason: 'FACE_TOO_SMALL' };
     }
 

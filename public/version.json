@@ -1,14 +1,14 @@
 {
-  "version": "1.2.11",
-  "versionCode": 17,
+  "version": "1.2.12",
+  "versionCode": 18,
   "releaseDate": "2026-12-16",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.11 Available",
+  "title": "TriageLens v1.2.12 Available",
   "releaseNotes": [
-    "Stabilized MediaPipe ROI bounding boxes (eliminates +-2px landmark crop jitter) and moved landmark inference to background so sampling runs at true 30 FPS",
-    "Added closed-loop camera exposure adaptation, AE/AWB locking, and hysteresis screen-fill latch to prevent brightness oscillation",
-    "Added real-time optical lighting diagnosis (Backlit, Uneven Shadow, Flicker, Dim, Overexposed) wired into live HUD & AI companion guidance, plus APK ZIP validation on update"
+    "Added unclipped Red/Green adaptive channel selection & smooth blending for 3/3 reliable rear-camera Finger PPG scans",
+    "Added warm-light CHROM+POS hybrid extraction & relaxed everyday mobile framing/light thresholds for Face scans",
+    "Unified Android APK signing certificate across CI builds so future in-app updates install cleanly without package conflicts"
   ]
 }

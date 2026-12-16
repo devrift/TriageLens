@@ -191,11 +191,11 @@ class TriageAppUI {
   constructor() {
     this.coordinator = new TriageCoordinator({
       scanDurationMs: 15000,
-      calibrationDurationMs: 2000,
+      calibrationDurationMs: 2500,
       sampleRateHz: 30,
       sqiThreshold: 0.65,
       asymmetryAlertThreshold: 0.12,
-      minLumaThreshold: 80,
+      minLumaThreshold: 42,
     });
 
     const isAppContext = this.isAppShellActive();

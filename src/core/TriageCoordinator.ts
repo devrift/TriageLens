@@ -667,8 +667,15 @@ export class TriageCoordinator {
     if (this.mode === 'face') {
       pulse = this.posEngine.process(r, g, b);
     } else {
-      // Compute finger PPG directly from uniformly resampled (uR, uG, uB) for smooth 30 Hz interpolation
-      pulse = -(g / (r + 1e-4));
+      // Adaptive unclipped channel selection for real phone flash PPG:
+      // avoid dark-floored green (<10) or clipped red (>=248) destroying pulse SNR.
+      if (g >= 10.0 && r < 248.0) {
+        pulse = -(g / (r + 1e-4));
+      } else if (g >= 10.0) {
+        pulse = -(g / 255.0);
+      } else {
+        pulse = -(r / 255.0);
+      }
     }
 
     this.uniformSampleCount++;

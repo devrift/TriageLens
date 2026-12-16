@@ -161,13 +161,18 @@ export class FingerEngine {
     const globalG = sumG / totalPixels;
     const globalB = sumB / totalPixels;
 
-    // Hysteresis prevents abrupt ring-mask switching when finger tremor nudges count around threshold
-    const useUnsaturated = this.wasUsingUnsaturated ? unsatCount >= 48 : unsatCount >= 96;
+    // Smooth continuous blend weight avoids DC step jumps if pixel count crosses threshold
+    const useUnsaturated = this.wasUsingUnsaturated ? unsatCount >= 40 : unsatCount >= 80;
     this.wasUsingUnsaturated = useUnsaturated;
+    const unsatBlend = useUnsaturated ? Math.min(1.0, Math.max(0.0, (unsatCount - 32) / 64.0)) : 0.0;
 
-    let meanR = useUnsaturated ? unsatR / unsatCount : globalR;
-    let meanG = useUnsaturated ? unsatG / unsatCount : globalG;
-    let meanB = useUnsaturated ? unsatB / unsatCount : globalB;
+    const uR = unsatCount > 0 ? unsatR / unsatCount : globalR;
+    const uG = unsatCount > 0 ? unsatG / unsatCount : globalG;
+    const uB = unsatCount > 0 ? unsatB / unsatCount : globalB;
+
+    let meanR = globalR + unsatBlend * (uR - globalR);
+    let meanG = globalG + unsatBlend * (uG - globalG);
+    let meanB = globalB + unsatBlend * (uB - globalB);
     let luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
 
     const isOverexposedWhiteout =
@@ -190,21 +195,30 @@ export class FingerEngine {
       luma = 0.299 * meanR + 0.587 * meanG + 0.114 * meanB;
     }
 
-    // High-LED crimson finger where R is bright (145..255) and G lifted (95..185) due to phone flash,
-    // while still clearly separated from white paper (R - G >= 38 && R / G >= 1.38)
+    // High-LED crimson finger where R is bright (135..255) and G lifted (85..190) due to phone flash,
+    // while still clearly separated from white paper (R - G >= 32 && R / G >= 1.32)
     const isFlashCrimsonFinger =
-      meanR >= 145 &&
-      meanG >= 95 &&
-      meanG < 185 &&
-      (meanR - meanG) >= 38 &&
-      rgRatio >= 1.38 &&
-      (meanR - meanB) >= 28;
+      meanR >= 135 &&
+      meanG >= 85 &&
+      meanG < 190 &&
+      (meanR - meanG) >= 32 &&
+      rgRatio >= 1.32 &&
+      (meanR - meanB) >= 24;
 
     const isPlacementValid =
       FingerEngine.validateContact(meanR, meanG, meanB, luma) || isFlashCrimsonFinger;
 
-    // Continuous normalized hemoglobin absorption signal (zero DC step discontinuity across brightness regimes)
-    const signalValue = isPlacementValid ? -(meanG / (meanR + 1e-4)) : 0.0;
+    // Select the unclipped high-SNR optical channel (fixes phones where R clips @ 255 or G dark-floors < 10)
+    let signalValue = 0.0;
+    if (isPlacementValid) {
+      if (meanG >= 10 && meanR < 248) {
+        signalValue = -(meanG / (meanR + 1e-4));
+      } else if (meanG >= 10) {
+        signalValue = -(meanG / 255.0);
+      } else {
+        signalValue = -(meanR / 255.0);
+      }
+    }
 
     // Capillary perfusion luminance uses red-channel weighting when valid finger contact is present
     // because hemoglobin absorbs green (making BT.601 luma artificially < 80 on healthy red fingers).
