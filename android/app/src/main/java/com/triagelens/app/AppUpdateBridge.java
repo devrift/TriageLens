@@ -358,7 +358,7 @@ public class AppUpdateBridge {
         }
 
         long fileSize = downloadedFile.exists() ? downloadedFile.length() : 0L;
-        if (!downloadedFile.exists() || fileSize < MIN_VALID_APK_BYTES) {
+        if (!downloadedFile.exists() || fileSize < MIN_VALID_APK_BYTES || !isValidApkZip(downloadedFile)) {
             if (downloadedFile.exists()) {
                 downloadedFile.delete();
             }
@@ -414,6 +414,16 @@ public class AppUpdateBridge {
         } catch (Exception ignored) {}
     }
 
+    private static boolean isValidApkZip(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] header = new byte[4];
+            int read = in.read(header);
+            return read == 4 && header[0] == 0x50 && header[1] == 0x4B && header[2] == 0x03 && header[3] == 0x04;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void installApkFile(File apkFile) {
         try {
             if (!apkFile.exists()) {
@@ -427,7 +437,11 @@ public class AppUpdateBridge {
             }
 
             Intent installIntent = new Intent(Intent.ACTION_VIEW);
-            installIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            installIntent.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK |
+                Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            );
 
             Uri apkUri;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -436,6 +450,7 @@ public class AppUpdateBridge {
                     activity.getPackageName() + ".fileprovider",
                     apkFile
                 );
+                installIntent.setClipData(android.content.ClipData.newRawUri("", apkUri));
             } else {
                 apkUri = Uri.fromFile(apkFile);
             }
