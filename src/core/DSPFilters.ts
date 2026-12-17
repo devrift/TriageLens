@@ -1400,7 +1400,7 @@ export class SignalQualityIndex {
           }
         }
       }
-      if (hiBin > 0 && hiPower >= 0.36 * maxPower) {
+      if (hiBin > 0 && (hiPower >= 0.36 * maxPower || (rawPeakFreq < 0.78 && hiPower >= 0.14 * maxPower))) {
         const lowProm = measurePeakProminence(peakBin);
         const hiProm = measurePeakProminence(hiBin);
         const lowBand =
@@ -1413,9 +1413,11 @@ export class SignalQualityIndex {
           this.power[Math.min(halfN - 1, hiBin + 1)];
         const hiFreq = hiBin * df;
         const isLikelyHarmonicOfLow = Math.abs(hiFreq - 2.0 * rawPeakFreq) <= 0.10;
-        const shouldPreferHi = isLikelyHarmonicOfLow
-          ? hiProm >= 2.6 && hiProm > lowProm * 1.35 && hiBand >= 0.85 * lowBand
-          : (hiProm >= 2.2 && hiBand >= 0.72 * lowBand) || (hiProm >= 2.6 && hiProm > lowProm * 1.15);
+        const shouldPreferHi =
+          (rawPeakFreq < 0.78 && !isLikelyHarmonicOfLow && hiProm >= 2.0) ||
+          (isLikelyHarmonicOfLow
+            ? hiProm >= 2.6 && hiProm > lowProm * 1.35 && hiBand >= 0.85 * lowBand
+            : (hiProm >= 2.2 && hiBand >= 0.72 * lowBand) || (hiProm >= 2.6 && hiProm > lowProm * 1.15));
         if (shouldPreferHi) {
           peakBin = hiBin;
           maxPower = hiPower;
@@ -1591,10 +1593,11 @@ export function fuseHeartRateEstimates(
     const fftNearHalfOfPeak = Math.abs(peakBpm - 2.0 * fftBpm) <= 0.15 * peakBpm;
     if (
       fftBpm < 62.0 &&
-      peakBpm >= 66.0 &&
-      peakBpm <= 145.0 &&
+      peakBpm >= 62.0 &&
+      peakBpm <= 165.0 &&
       ((swayProtectedRegular && sqi < 0.78) ||
         (steadyIbi && peakBpm <= 105.0 && sqi < 0.80) ||
+        (fftBpm < 55.0 && ibiStats !== undefined && ibiStats.count >= 3 && ibiStats.coefficientOfVariation <= 0.25) ||
         (fftBpm < 51.5 && peakBpm >= 84.0 && peakBpm <= 125.0 && moderateIbi && fftNearHalfOfPeak && sqi < 0.78))
     ) {
       return peakBpm;
