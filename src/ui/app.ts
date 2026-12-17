@@ -1316,11 +1316,7 @@ class TriageAppUI {
 
     // 4. Minimal biometric tracer: crisp '+' crosshairs at primary anchors + clean dots
     const plusIndices = [36, 37, 38, 39, 40, 41, 42, 18];
-    const arm = Math.max(3.5, 4.0 * dpr);
-    ctx.strokeStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.92)'
-      : 'rgba(255, 255, 255, 0.90)';
-    ctx.lineWidth = Math.max(1.0, 1.15 * dpr);
+    const arm = Math.max(4.0, 4.5 * dpr);
     ctx.beginPath();
     for (const idx of plusIndices) {
       if (!landmarks[idx]) continue;
@@ -1331,6 +1327,13 @@ class TriageAppUI {
       ctx.moveTo(cx, cy - arm);
       ctx.lineTo(cx, cy + arm);
     }
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.lineWidth = Math.max(2.2, 2.4 * dpr);
+    ctx.stroke();
+    ctx.strokeStyle = this.isCalculationFrozen
+      ? 'rgba(255, 159, 10, 0.95)'
+      : 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = Math.max(1.1, 1.2 * dpr);
     ctx.stroke();
 
     // Subtle cheek rPPG capillary sampling diamonds

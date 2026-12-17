@@ -1,16 +1,15 @@
 {
-  "version": "1.2.21",
-  "versionCode": 27,
+  "version": "1.2.22",
+  "versionCode": 28,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.21 Available",
+  "title": "TriageLens v1.2.22 Available",
   "releaseNotes": [
-    "Age- and sex-adjusted clinical interpretation: pulse, breathing, and HRV stress thresholds now adapt accurately from early childhood to older adulthood",
-    "Restored full warm-room and cool-light face tracking: removed false red/shadow face rejections and lengthened slow-device MediaPipe hold-over so the mesh stays steady",
-    "Anatomical triangulated FaceMesh overlay with clear forehead and bilateral cheek rPPG ROI tracking lattices",
-    "Scale-invariant chromatic green respiration pipeline: eliminates 1.5s sliding-window high-pass loss so resting breathing rate (RPM) measures accurately",
-    "Verified across 10,000 simulated faces (100% detection, 99.71% HR accuracy, 100% RR accuracy) and 8/8 real Chrome MediaPipe portrait scans (0-1 BPM error)"
+    "Locked front & rear cameras to 30 FPS max so frame cadence stays steady and battery/CPU load drops",
+    "Minimal anti-flicker + and dot face tracer with forehead & bilateral cheek ROI markouts (removed cluttered nerve lines & VitalLens card)",
+    "Fixed 30-41 BPM sub-harmonic and slow drift locks in both face and finger pulse readings",
+    "Age- and sex-adjusted clinical pulse, breathing, and HRV stress interpretation via server AI companion"
   ]
 }
