@@ -159,12 +159,12 @@ export class FaceMeshEngine {
   /** Head-pose limits inside which the mesh and nerve zones are trusted for a scan. */
   public static readonly POSE_LIMITS = {
     maxYawDeg: 24,
-    maxPitchDeg: 24,
+    maxPitchDeg: 34,
     maxRollDeg: 15,
     minFaceArea: 0.055,
     maxFaceArea: 0.74,
     maxCenterOffsetX: 0.18,
-    maxCenterOffsetY: 0.20,
+    maxCenterOffsetY: 0.22,
   } as const;
 
   private faceMesh: FaceMesh | null = null;

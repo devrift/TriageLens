@@ -217,8 +217,8 @@ class TriageAppUI {
       sampleRateHz: 30,
       sqiThreshold: 0.65,
       asymmetryAlertThreshold: 0.12,
-      minLumaThreshold: 42,
-      qualityFailureTimeoutMs: 4000,
+      minLumaThreshold: 36,
+      qualityFailureTimeoutMs: 10000,
     });
 
     const isAppContext = this.isAppShellActive();

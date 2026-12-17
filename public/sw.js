@@ -8,7 +8,7 @@
  *   - Stale-while-revalidate: remaining same-origin static assets
  */
 
-const CACHE_NAME = 'triagelens-core-v12';
+const CACHE_NAME = 'triagelens-core-v13';
 const CORE_PRECACHE_ASSETS = [
   '/',
   '/index.html',

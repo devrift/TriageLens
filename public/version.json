@@ -1,14 +1,14 @@
 {
-  "version": "1.2.24",
-  "versionCode": 30,
+  "version": "1.2.25",
+  "versionCode": 31,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.24 Available",
+  "title": "TriageLens v1.2.25 Available",
   "releaseNotes": [
-    "Unified real-time Pulse & BPM oscilloscope graph with per-second live BPM updates (~1.5s lock)",
-    "Age- and sex-adjusted clinical report now locks normal readings accurately (e.g., 68 BPM for adults = NORMAL) and clearly distinguishes lower-than-normal vs elevated readings",
-    "30 FPS camera lock, anti-flicker +/dot face tracer, and hardened pulse accuracy"
+    "Fixed 4-of-5 scan failures when holding phone slightly below eye level (relaxed pitch/vertical framing + 10s transient recovery + lower min-luma floor)",
+    "Unified real-time Pulse & BPM oscilloscope graph with per-second live BPM updates",
+    "Age- and sex-adjusted clinical report with normal vs lower-than-normal vs elevated classification"
   ]
 }
