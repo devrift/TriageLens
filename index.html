@@ -707,10 +707,13 @@
         <!-- Facial Nerve Guide Strip (face mode) -->
         <div id="nerve-zone-strip" class="nerve-zone-strip" aria-live="polite"></div>
 
-        <!-- Live Capillary Waveform -->
+        <!-- Live Capillary Waveform & BPM Graph -->
         <div class="waveform-section">
           <div class="waveform-header">
-            <span>Live Capillary Waveform</span>
+            <div class="chart-switch" role="tablist" aria-label="Graph view">
+              <button id="btn-chart-wave" class="chart-switch-btn active" type="button" role="tab" aria-selected="true">Pulse Wave</button>
+              <button id="btn-chart-bpm" class="chart-switch-btn" type="button" role="tab" aria-selected="false">BPM Graph</button>
+            </div>
             <span id="waveform-mode-label" class="waveform-mode-tag">Face rPPG</span>
           </div>
           <div class="waveform-grid-wrapper">
@@ -937,7 +940,7 @@
             <div class="diag-row-title">App Updates</div>
             <div class="diag-kv-row">
               <span class="diag-k">Version</span>
-              <span id="update-current-version" class="diag-v">v1.2.22</span>
+              <span id="update-current-version" class="diag-v">v1.2.23</span>
             </div>
             <div class="diag-kv-row" id="update-permission-row">
               <span class="diag-k">Install Permission</span>

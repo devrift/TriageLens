@@ -203,6 +203,8 @@ function buildSanitizedTelemetryPayload(telemetry: VitalsTelemetry): Record<stri
     crestTimeMs: telemetry.crestTimeMs,
     vascularTone: telemetry.vascularTone,
     coherenceScore: telemetry.coherenceScore,
+    hasFacialLandmarks: telemetry.hasFacialLandmarks,
+    lightingCondition: telemetry.lightingCondition,
   };
 }
 

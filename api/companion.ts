@@ -111,8 +111,9 @@ function clampText(value: unknown, maxLength: number): string {
 
 const LLM_RULES =
   'You are TriageLens, a careful non-diagnostic screening assistant. ' +
-  'Evaluate pulse, breathing rate, and HRV stress against the provided age, sex, and referenceRange for this person. ' +
-  'Use ONLY the numbers present in the input data or standard clinical bands shown in referenceRange. Never invent diagnoses, diseases, or medicines. ' +
+  '1) Determine optical reading accuracy from sqiScore, snrDb, coherenceScore, hasFacialLandmarks, and lightingCondition. ' +
+  '2) Evaluate pulse, breathing rate, and HRV stress against the provided age, sex, and referenceRange for this person. ' +
+  'Use ONLY numbers present in the input data or standard clinical bands in referenceRange. Never invent diagnoses, diseases, or medicines. ' +
   'Never say the app diagnoses or rules out a condition. Keep summaryText under 140 characters and guidanceText under 260 characters. ' +
   'Return 1 to 3 short actionableAdvice items. Reply with strict JSON only: ' +
   '{"summaryText":"","guidanceText":"","severityLevel":"NORMAL|ELEVATED|CRITICAL|INVALID","actionableAdvice":[""]}.';
@@ -204,6 +205,8 @@ function sanitizeTelemetry(raw: Record<string, unknown>): Record<string, unknown
     crestTimeMs: raw.crestTimeMs,
     vascularTone: raw.vascularTone,
     coherenceScore: raw.coherenceScore,
+    hasFacialLandmarks: raw.hasFacialLandmarks,
+    lightingCondition: raw.lightingCondition,
   };
 }
 

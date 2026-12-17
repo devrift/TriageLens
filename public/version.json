@@ -1,15 +1,14 @@
 {
-  "version": "1.2.22",
-  "versionCode": 28,
+  "version": "1.2.23",
+  "versionCode": 29,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.22 Available",
+  "title": "TriageLens v1.2.23 Available",
   "releaseNotes": [
-    "Locked front & rear cameras to 30 FPS max so frame cadence stays steady and battery/CPU load drops",
-    "Minimal anti-flicker + and dot face tracer with forehead & bilateral cheek ROI markouts (removed cluttered nerve lines & VitalLens card)",
-    "Fixed 30-41 BPM sub-harmonic and slow drift locks in both face and finger pulse readings",
-    "Age- and sex-adjusted clinical pulse, breathing, and HRV stress interpretation via server AI companion"
+    "Added interactive Pulse Wave / BPM Graph toggle plotting real-time BPM trends over the 15s scan",
+    "Server AI companion now evaluates face landmark quality, lighting condition, SNR/coherence accuracy, and age/sex clinical ranges",
+    "Keeps 30 FPS hardware lock, anti-flicker +/dot tracer, and 30-41 BPM drift protection"
   ]
 }
