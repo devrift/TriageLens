@@ -3327,16 +3327,16 @@ button.liquid-glass-card:active,
    matte-black clinical instrument aesthetic.
    ========================================================================== */
 html.is-native-app body,
-.app-shell {
+#app-shell {
   background: #000000 !important;
 }
 
-.app-shell .ambient-glow {
+#app-shell .ambient-glow {
   display: none;
 }
 
 /* Silence loud specular sheens & heavy frosted box-shadows */
-.app-shell .liquid-glass-card {
+#app-shell .liquid-glass-card {
   background: #070709;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -3345,21 +3345,21 @@ html.is-native-app body,
   border-radius: 14px;
 }
 
-.app-shell .liquid-glass-card::before,
-.app-shell .liquid-glass-card::after {
+#app-shell .liquid-glass-card::before,
+#app-shell .liquid-glass-card::after {
   display: none;
   animation: none;
 }
 
 /* Quiet Top Status Bar */
-.app-shell .brand-title {
+#app-shell .brand-title {
   font-size: 15px;
   font-weight: 500;
   letter-spacing: -0.015em;
   color: rgba(255, 255, 255, 0.92);
 }
 
-.app-shell .quality-pill {
+#app-shell .quality-pill {
   background: #070709;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -3371,7 +3371,7 @@ html.is-native-app body,
 }
 
 /* Architectural Camera Viewport (replaces loud glowing oval pill) */
-.app-shell .camera-pill-frame {
+#app-shell .camera-pill-frame {
   border-radius: 20px;
   aspect-ratio: 2.2 / 1;
   max-height: 162px;
@@ -3380,21 +3380,21 @@ html.is-native-app body,
   box-shadow: none;
 }
 
-.app-shell .camera-pill-frame.scanning {
+#app-shell .camera-pill-frame.scanning {
   border-color: rgba(255, 255, 255, 0.28);
   box-shadow: none;
 }
 
-.app-shell .camera-pill-frame.low-light-fill {
+#app-shell .camera-pill-frame.low-light-fill {
   border-color: rgba(255, 255, 255, 0.72);
   box-shadow: inset 0 0 24px rgba(255, 255, 255, 0.26);
 }
 
-.app-shell .pill-glass-overlay {
+#app-shell .pill-glass-overlay {
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.18) 0%, transparent 35%, transparent 68%, rgba(0, 0, 0, 0.56) 100%);
 }
 
-.app-shell .camera-status-pill {
+#app-shell .camera-status-pill {
   background: rgba(8, 8, 10, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.10);
   backdrop-filter: blur(8px);
@@ -3406,14 +3406,14 @@ html.is-native-app body,
 }
 
 /* Quiet Oscilloscope Graph Frame */
-.app-shell .waveform-header {
+#app-shell .waveform-header {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: rgba(255, 255, 255, 0.42);
 }
 
-.app-shell .waveform-grid-wrapper {
+#app-shell .waveform-grid-wrapper {
   background: #050507;
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: none;
@@ -3421,18 +3421,18 @@ html.is-native-app body,
 }
 
 /* Silent 2x3 Tabular Metric Grid */
-.app-shell .metric-cards-grid {
+#app-shell .metric-cards-grid {
   gap: 6px;
 }
 
-.app-shell .metric-cards-grid .liquid-glass-card {
+#app-shell .metric-cards-grid .liquid-glass-card {
   padding: 9px 12px;
   border-radius: 12px;
   background: #060608;
   border-color: rgba(255, 255, 255, 0.075);
 }
 
-.app-shell .card-label {
+#app-shell .card-label {
   font-size: 9.5px;
   font-weight: 500;
   text-transform: uppercase;
@@ -3440,13 +3440,13 @@ html.is-native-app body,
   color: rgba(255, 255, 255, 0.42);
 }
 
-.app-shell .card-icon {
+#app-shell .card-icon {
   opacity: 0.45;
   width: 11px;
   height: 11px;
 }
 
-.app-shell .card-big-num {
+#app-shell .card-big-num {
   font-size: 21px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -3454,14 +3454,14 @@ html.is-native-app body,
   color: #ffffff;
 }
 
-.app-shell .card-status-text {
+#app-shell .card-status-text {
   font-size: 14px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.88);
 }
 
 /* Quiet Matte Action Buttons */
-.app-shell .primary-scan-pill {
+#app-shell .primary-scan-pill {
   height: 42px;
   border-radius: 12px;
   background: #f4f4f6;
@@ -3473,13 +3473,13 @@ html.is-native-app body,
   letter-spacing: -0.01em;
 }
 
-.app-shell .primary-scan-pill.scanning {
+#app-shell .primary-scan-pill.scanning {
   background: rgba(255, 69, 58, 0.12);
   color: #ff6961;
   border-color: rgba(255, 69, 58, 0.32);
 }
 
-.app-shell .secondary-insight-pill {
+#app-shell .secondary-insight-pill {
   height: 42px;
   border-radius: 12px;
   background: #09090b;
@@ -3491,7 +3491,7 @@ html.is-native-app body,
 }
 
 /* Whisper-Quiet Flat Bottom Bar */
-.app-shell .liquid-dock {
+#app-shell .liquid-dock {
   height: 54px;
   padding: 4px;
   border-radius: 16px;
@@ -3502,21 +3502,21 @@ html.is-native-app body,
   box-shadow: none;
 }
 
-.app-shell .dock-tab-btn {
+#app-shell .dock-tab-btn {
   height: 44px;
   border-radius: 12px;
   color: rgba(255, 255, 255, 0.42);
   font-size: 10px;
 }
 
-.app-shell .dock-tab-btn.active {
+#app-shell .dock-tab-btn.active {
   background: #141418;
   color: #ffffff;
   box-shadow: none;
   animation: none;
 }
 
-.app-shell .mode-option-card.active {
+#app-shell .mode-option-card.active {
   background: #0e0e12;
   border-color: rgba(255, 255, 255, 0.28);
   box-shadow: none;
