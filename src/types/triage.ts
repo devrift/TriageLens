@@ -256,6 +256,8 @@ export interface TriageCompanionInput {
   tone?: 'calm' | 'clinical' | 'emergency';
   baselineDelta?: VitalsBaselineDelta;
   patientContext?: string;
+  age?: number;
+  sex?: string;
 }
 
 /**

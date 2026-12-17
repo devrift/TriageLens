@@ -665,5 +665,86 @@ describe('Triage Services Test Suite', () => {
       expect(okRes.body.isOfflineFallback).toBe(false);
       expect(okRes.body.severityLevel).toBe('CRITICAL');
     });
+
+    it('adjusts normal HR and RR ranges by patient age (school child vs adult vs older adult) without breaking grounding', async () => {
+      const childOut = generateOfflineGuidance({
+        mode: 'face',
+        age: 7,
+        sex: 'female',
+        telemetry: { ...sampleTelemetry, heartRateBpm: 108, respirationRateRpm: 23, sqiScore: 0.9 },
+      });
+      const adultOut = generateOfflineGuidance({
+        mode: 'face',
+        age: 40,
+        sex: 'male',
+        telemetry: { ...sampleTelemetry, heartRateBpm: 108, respirationRateRpm: 23, sqiScore: 0.9 },
+      });
+      const seniorOut = generateOfflineGuidance({
+        mode: 'face',
+        age: 72,
+        telemetry: { ...sampleTelemetry, heartRateBpm: 72, respirationRateRpm: 17, hrvRmssdMs: 22, sqiScore: 0.9 },
+      });
+
+      expect(childOut.severityLevel).toBe('NORMAL');
+      expect(childOut.guidanceText).toContain('school age');
+      expect(adultOut.severityLevel).toBe('ELEVATED');
+      expect(adultOut.guidanceText).toContain('tachycardia');
+      expect(seniorOut.severityLevel).toBe('NORMAL');
+      expect(seniorOut.guidanceText).toContain('older adult');
+
+      // Ensure /api/companion passes age + referenceRange cleanly and accepts age-range integers without hallucination false-rejects
+      process.env.OPENROUTER_API_KEY = 'server-secret-test';
+      let sentPayload = '';
+      globalThis.fetch = vi.fn(async (_url: any, init: any) => {
+        sentPayload = String(init?.body || '');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summaryText: 'Age 7 reading: 108 BPM within 70-115 BPM child band.',
+                    guidanceText: 'For a 7 year old, 108 BPM pulse and 23 RPM breathing sit inside expected rest limits.',
+                    severityLevel: 'NORMAL',
+                    actionableAdvice: ['Rest calmly and hydrate if active recently.'],
+                  }),
+                },
+              },
+            ],
+          }),
+        } as any;
+      });
+
+      const { default: companionHandler } = await import('../../../api/companion');
+      const ageRes: any = {
+        statusCode: 200,
+        headers: {} as Record<string, string>,
+        body: null as any,
+        setHeader(k: string, v: string) { this.headers[k] = v; },
+        status(code: number) { this.statusCode = code; return this; },
+        json(payload: any) { this.body = payload; return this; },
+        end() { return this; },
+      };
+
+      await companionHandler(
+        {
+          method: 'POST',
+          body: {
+            mode: 'face',
+            age: 7,
+            sex: 'female',
+            telemetry: { ...sampleTelemetry, heartRateBpm: 108, respirationRateRpm: 23, sqiScore: 0.9 },
+          },
+        },
+        ageRes
+      );
+
+      expect(ageRes.statusCode).toBe(200);
+      expect(ageRes.body.isOfflineFallback).toBe(false);
+      expect(ageRes.body.severityLevel).toBe('NORMAL');
+      expect(sentPayload).toContain('70-115');
+    });
   });
 });

@@ -1253,7 +1253,7 @@ class TriageAppUI {
       ctx.stroke();
     }
 
-    // 3. Forehead rPPG optical ROI box from upper contour + glabella (0, 1, 2, 34, 35, 36)
+    // 3. Forehead & bilateral malar cheek rPPG ROIs (subtle monochrome clinical outlines)
     const fhIdx = [0, 1, 2, 34, 35, 36];
     let minFx = Infinity;
     let maxFx = -Infinity;
@@ -1275,90 +1275,93 @@ class TriageAppUI {
     const boxW = Math.max(8 * dpr, fhW - padX * 2);
     const boxH = fhH;
 
+    const roiAccent = this.isCalculationFrozen
+      ? 'rgba(255, 159, 10, 0.72)'
+      : 'rgba(130, 225, 255, 0.65)';
+
     ctx.fillStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.10)'
-      : 'rgba(255, 255, 255, 0.07)';
+      ? 'rgba(255, 159, 10, 0.08)'
+      : 'rgba(130, 225, 255, 0.05)';
     ctx.fillRect(boxX, boxY, boxW, boxH);
-    ctx.strokeStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.68)'
-      : 'rgba(130, 225, 255, 0.72)';
-    ctx.lineWidth = Math.max(1, 1.0 * dpr);
+    ctx.strokeStyle = roiAccent;
+    ctx.lineWidth = Math.max(1, 0.95 * dpr);
     ctx.setLineDash([4 * dpr, 3 * dpr]);
     ctx.strokeRect(boxX, boxY, boxW, boxH);
     ctx.setLineDash([]);
 
-    // 4. Midline axis and eye / mouth reference lines
+    // 4. Anatomical wireframe tesselation across forehead, malar cheeks, nasal bridge, & jaw
+    const meshPairs: ReadonlyArray<readonly [number, number]> = [
+      // Forehead triangulation (crown 0, glabella 36, brows/temples)
+      [0, 36], [1, 36], [35, 36], [2, 36], [34, 36], [1, 35], [2, 34],
+      [36, 37], [37, 43], [37, 44], [38, 43], [39, 44],
+      // Left & right malar cheek rPPG triangle lattices
+      [38, 28], [28, 42], [28, 40], [38, 42], [43, 42], [40, 25], [25, 28],
+      [39, 8], [8, 42], [8, 41], [39, 42], [44, 42], [41, 11], [11, 8],
+      // Oral commissures & lower mandibular frame (FAST symmetry vectors)
+      [42, 40], [42, 41], [40, 41], [40, 21], [41, 15], [21, 18], [15, 18],
+      // Midline facial axis
+      [0, 37], [37, 42], [42, 18],
+    ];
     ctx.beginPath();
-    ctx.moveTo(px(0), py(0));
-    ctx.lineTo(px(37), py(37));
-    if (landmarks[42]) ctx.lineTo(px(42), py(42));
-    ctx.lineTo(px(18), py(18));
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
-    ctx.lineWidth = Math.max(1, 0.85 * dpr);
+    for (const [a, b] of meshPairs) {
+      if (!landmarks[a] || !landmarks[b]) continue;
+      ctx.moveTo(px(a), py(a));
+      ctx.lineTo(px(b), py(b));
+    }
+    ctx.strokeStyle = this.isCalculationFrozen
+      ? 'rgba(255, 159, 10, 0.24)'
+      : 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = Math.max(0.75, 0.8 * dpr);
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(px(38), py(38));
-    ctx.lineTo(px(39), py(39));
-    ctx.moveTo(px(40), py(40));
-    ctx.lineTo(px(41), py(41));
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-    ctx.lineWidth = Math.max(1, 0.9 * dpr);
-    ctx.stroke();
+    // Subtle cheek rPPG capillary sampling diamonds
+    const drawCheekDiamond = (eyeIdx: number, edgeIdx: number, mouthIdx: number, noseIdx: number) => {
+      if (!landmarks[eyeIdx] || !landmarks[edgeIdx] || !landmarks[mouthIdx] || !landmarks[noseIdx]) return;
+      ctx.beginPath();
+      ctx.moveTo((px(eyeIdx) + px(noseIdx)) * 0.5, (py(eyeIdx) + py(noseIdx)) * 0.55);
+      ctx.lineTo((px(eyeIdx) + px(edgeIdx)) * 0.5, (py(eyeIdx) + py(edgeIdx)) * 0.5);
+      ctx.lineTo((px(mouthIdx) + px(edgeIdx)) * 0.5, (py(mouthIdx) + py(edgeIdx)) * 0.48);
+      ctx.lineTo((px(mouthIdx) + px(noseIdx)) * 0.5, (py(mouthIdx) + py(noseIdx)) * 0.5);
+      ctx.closePath();
+      ctx.fillStyle = this.isCalculationFrozen
+        ? 'rgba(255, 159, 10, 0.06)'
+        : 'rgba(130, 225, 255, 0.04)';
+      ctx.fill();
+      ctx.strokeStyle = roiAccent;
+      ctx.lineWidth = Math.max(0.8, 0.8 * dpr);
+      ctx.stroke();
+    };
+    drawCheekDiamond(38, 28, 40, 42);
+    drawCheekDiamond(39, 8, 41, 42);
 
-    // 5. Key anatomical tracking nodes
-    const keyPoints = [36, 37, 38, 39, 40, 41];
-    if (landmarks[43]) keyPoints.push(43);
-    if (landmarks[44]) keyPoints.push(44);
+    // 5. Key anatomical tracking vertices (outer eyes, inner eyes, mouth corners, glabella, nasion, nose)
+    const keyPoints = [0, 36, 37, 38, 39, 40, 41, 42, 43, 44, 18];
     ctx.fillStyle = this.isCalculationFrozen
       ? 'rgba(255, 159, 10, 0.92)'
-      : 'rgba(255, 255, 255, 0.88)';
+      : 'rgba(255, 255, 255, 0.90)';
     for (const idx of keyPoints) {
+      if (!landmarks[idx]) continue;
       ctx.beginPath();
-      ctx.arc(px(idx), py(idx), 1.5 * dpr, 0, Math.PI * 2);
+      ctx.arc(px(idx), py(idx), 1.45 * dpr, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
-    // 6. Facial nerve guide overlay (green = traced, amber = adjust your face)
+    // 6. Subtle regional surface traces when a nerve branch needs gentle head alignment
     if (nerveOverlay && nerveOverlay.length > 0) {
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      nerveOverlay.forEach((zone, zi) => {
-        const color = zone.visible ? 'rgba(52, 199, 89, 0.95)' : 'rgba(255, 159, 10, 0.96)';
-        ctx.strokeStyle = color;
-        ctx.fillStyle = color;
-        ctx.lineWidth = Math.max(1.1, 1.35 * dpr);
+      nerveOverlay.forEach((zone) => {
+        if (zone.visible) return;
+        ctx.strokeStyle = 'rgba(255, 159, 10, 0.78)';
+        ctx.lineWidth = Math.max(1.0, 1.1 * dpr);
         for (const path of zone.paths) {
           if (path.length < 2) continue;
           const pts = path.map((p) => ({ x: toX(p.x), y: toY(p.y) }));
           traceSmooth(pts, false);
           ctx.stroke();
-          const nodeIdx = [0, Math.floor(pts.length / 2), pts.length - 1];
-          for (const ni of nodeIdx) {
-            const p = pts[ni];
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, Math.max(1, 1.15 * dpr), 0, Math.PI * 2);
-            ctx.fill();
-          }
         }
-        // Numbered badge at the zone anchor; the strip below lists the zone names.
-        const bx = toX(zone.labelPoint.x);
-        const by = toY(zone.labelPoint.y);
-        const r = Math.max(6.5, 7 * dpr);
-        ctx.beginPath();
-        ctx.arc(bx, by, r, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(4, 10, 14, 0.84)';
-        ctx.fill();
-        ctx.lineWidth = Math.max(1, 1.2 * dpr);
-        ctx.strokeStyle = color;
-        ctx.stroke();
-        ctx.fillStyle = color;
-        ctx.font = `700 ${Math.max(8, 8.5 * dpr)}px Inter, system-ui, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(zi + 1), bx, by + 0.5 * dpr);
       });
       ctx.restore();
     }
@@ -2063,11 +2066,14 @@ class TriageAppUI {
     speakNow: boolean
   ): Promise<void> {
     const seq = ++this.guidanceRequestSeq;
+    const profile = loadUserProfile();
     const guidance = await getTriageGuidance({
       telemetry,
       mode: this.currentMode,
       baselineDelta: baseline,
       patientContext: this.selectedPatientContext,
+      age: profile.age ?? undefined,
+      sex: profile.sex || undefined,
     });
 
     if (seq !== this.guidanceRequestSeq) {

@@ -1586,17 +1586,21 @@ export function fuseHeartRateEstimates(
       (ibiStats !== undefined && ibiStats.count >= 6 && ibiStats.coefficientOfVariation <= 0.18);
     const steadyIbi =
       ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.20;
-    const fftNearHalfOfPeak = Math.abs(peakBpm - 2.0 * fftBpm) <= 0.14 * peakBpm;
+    const moderateIbi =
+      ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.24;
+    const fftNearHalfOfPeak = Math.abs(peakBpm - 2.0 * fftBpm) <= 0.15 * peakBpm;
     if (
       fftBpm < 62.0 &&
       peakBpm >= 66.0 &&
       peakBpm <= 145.0 &&
-      ((swayProtectedRegular && sqi < 0.78) || (steadyIbi && (fftNearHalfOfPeak || (peakBpm <= 105.0 && sqi < 0.80))))
+      ((swayProtectedRegular && sqi < 0.78) ||
+        (steadyIbi && peakBpm <= 105.0 && sqi < 0.80) ||
+        (fftBpm < 51.5 && peakBpm >= 84.0 && peakBpm <= 125.0 && moderateIbi && fftNearHalfOfPeak && sqi < 0.78))
     ) {
       return peakBpm;
     }
 
-    // On real-world Face rPPG with moderate SQI (< 0.68), trust regular temporal IBIs over wild spectral outliers
+    // On real-world Face rPPG with moderate SQI (< 0.68), trust regular temporal IBIs over nearby drift
     if (isRegular && sqi < 0.68) {
       return delta <= 12.0 ? 0.68 * peakBpm + 0.32 * fftBpm : peakBpm;
     }

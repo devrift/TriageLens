@@ -34,6 +34,156 @@ export const EMERGENCY_ADVICE =
 export const MEDICAL_DISCLAIMER =
   'TriageLens is a screening and wellness tool only. It is not a medical device and does not diagnose disease. In an emergency, call your local emergency number.';
 
+export interface AgeAdjustedVitalsRanges {
+  cohortLabel: string;
+  age?: number;
+  sex?: string;
+  hrNormalMin: number;
+  hrNormalMax: number;
+  hrLow: number;
+  hrElevatedHigh: number;
+  hrCriticalLow: number;
+  hrCriticalHigh: number;
+  rrNormalMin: number;
+  rrNormalMax: number;
+  rrLow: number;
+  rrElevatedHigh: number;
+  rrCriticalLow: number;
+  rrCriticalHigh: number;
+  rmssdLowStressFloor: number;
+  rmssdModerateFloor: number;
+  clinicalNote: string;
+}
+
+/**
+ * Age- and sex-adjusted resting physiological reference bands so pediatric,
+ * adolescent, adult, and senior readings are interpreted accurately.
+ */
+export function getAgeAdjustedVitalsRanges(age?: number, sex?: string): AgeAdjustedVitalsRanges {
+  const validAge =
+    typeof age === 'number' && Number.isFinite(age) && age >= 1 && age <= 120
+      ? Math.round(age)
+      : undefined;
+  const cleanSex = typeof sex === 'string' && sex.trim() ? sex.trim().toLowerCase() : undefined;
+
+  if (validAge !== undefined && validAge <= 5) {
+    return {
+      cohortLabel: 'early childhood (1-5 yrs)',
+      age: validAge,
+      sex: cleanSex,
+      hrNormalMin: 80,
+      hrNormalMax: 130,
+      hrLow: 75,
+      hrElevatedHigh: 135,
+      hrCriticalLow: 60,
+      hrCriticalHigh: 165,
+      rrNormalMin: 20,
+      rrNormalMax: 30,
+      rrLow: 16,
+      rrElevatedHigh: 32,
+      rrCriticalLow: 12,
+      rrCriticalHigh: 40,
+      rmssdLowStressFloor: 45,
+      rmssdModerateFloor: 24,
+      clinicalNote: `Age ${validAge} normal resting range is ~80-130 BPM pulse and 20-30 RPM breathing.`,
+    };
+  }
+
+  if (validAge !== undefined && validAge <= 12) {
+    return {
+      cohortLabel: 'school age (6-12 yrs)',
+      age: validAge,
+      sex: cleanSex,
+      hrNormalMin: 70,
+      hrNormalMax: 115,
+      hrLow: 65,
+      hrElevatedHigh: 115,
+      hrCriticalLow: 55,
+      hrCriticalHigh: 145,
+      rrNormalMin: 16,
+      rrNormalMax: 25,
+      rrLow: 12,
+      rrElevatedHigh: 26,
+      rrCriticalLow: 10,
+      rrCriticalHigh: 34,
+      rmssdLowStressFloor: 45,
+      rmssdModerateFloor: 24,
+      clinicalNote: `Age ${validAge} normal resting range is ~70-115 BPM pulse and 16-25 RPM breathing.`,
+    };
+  }
+
+  if (validAge !== undefined && validAge <= 17) {
+    return {
+      cohortLabel: 'adolescent (13-17 yrs)',
+      age: validAge,
+      sex: cleanSex,
+      hrNormalMin: 60,
+      hrNormalMax: 105,
+      hrLow: 55,
+      hrElevatedHigh: 105,
+      hrCriticalLow: 45,
+      hrCriticalHigh: 135,
+      rrNormalMin: 12,
+      rrNormalMax: 22,
+      rrLow: 10,
+      rrElevatedHigh: 24,
+      rrCriticalLow: 8,
+      rrCriticalHigh: 30,
+      rmssdLowStressFloor: 42,
+      rmssdModerateFloor: 22,
+      clinicalNote: `Age ${validAge} normal resting range is ~60-105 BPM pulse and 12-22 RPM breathing.`,
+    };
+  }
+
+  if (validAge !== undefined && validAge >= 65) {
+    return {
+      cohortLabel: 'older adult (65+ yrs)',
+      age: validAge,
+      sex: cleanSex,
+      hrNormalMin: 55,
+      hrNormalMax: 95,
+      hrLow: 50,
+      hrElevatedHigh: 100,
+      hrCriticalLow: 42,
+      hrCriticalHigh: 130,
+      rrNormalMin: 12,
+      rrNormalMax: 22,
+      rrLow: 10,
+      rrElevatedHigh: 24,
+      rrCriticalLow: 8,
+      rrCriticalHigh: 28,
+      rmssdLowStressFloor: 28,
+      rmssdModerateFloor: 16,
+      clinicalNote: `Age ${validAge} resting baseline expects 55-95 BPM pulse and 12-22 RPM breathing; lower HRV RMSSD is normal with healthy aging.`,
+    };
+  }
+
+  const sexNote =
+    cleanSex === 'female'
+      ? 'Adult females typically average 2-5 BPM higher within 55-100 BPM.'
+      : '';
+  return {
+    cohortLabel: validAge !== undefined ? `adult (${validAge} yrs)` : 'adult',
+    age: validAge,
+    sex: cleanSex,
+    hrNormalMin: 55,
+    hrNormalMax: 100,
+    hrLow: 50,
+    hrElevatedHigh: 100,
+    hrCriticalLow: 40,
+    hrCriticalHigh: 140,
+    rrNormalMin: 12,
+    rrNormalMax: 20,
+    rrLow: 10,
+    rrElevatedHigh: 24,
+    rrCriticalLow: 8,
+    rrCriticalHigh: 28,
+    rmssdLowStressFloor: 40,
+    rmssdModerateFloor: 20,
+    clinicalNote: sexNote || 'Adult resting reference is 55-100 BPM pulse and 12-20 RPM breathing.',
+  };
+}
+
 
 /**
  * Whitelist strictly numerical/clinical telemetry fields so zero pixel buffers,
@@ -79,7 +229,8 @@ function normalizeSeverity(
  * Determine triage severity and generate calm, structured offline clinical guidance.
  */
 export function generateOfflineGuidance(input: TriageCompanionInput): TriageCompanionOutput {
-  const { telemetry, mode, baselineDelta, patientContext } = input;
+  const { telemetry, mode, baselineDelta, patientContext, age, sex } = input;
+  const ranges = getAgeAdjustedVitalsRanges(age, sex);
   const {
     heartRateBpm,
     respirationRateRpm,
@@ -150,20 +301,25 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   const isFeverish = ctx.includes('fever');
   const isSymptomatic = ctx.includes('dizzy') || ctx.includes('chest') || ctx.includes('short');
 
-  // 3. Heart Rate Triage (context-aware: post-workout <= 145 is expected physiological recovery)
-  const isHighHr = isPostExercise ? heartRateBpm > 145 : heartRateBpm > 100;
-  const isCriticalHr = (isPostExercise ? heartRateBpm > 175 : heartRateBpm > 140) || heartRateBpm < 40;
-  const isLowHr = heartRateBpm > 0 && heartRateBpm < 50;
+  // 3. Age-Adjusted Heart Rate Triage (context-aware: post-workout adds physiological headroom)
+  const postWorkoutHrCap = Math.min(200, Math.max(145, (ranges.age ? 220 - ranges.age : 185) * 0.8));
+  const isHighHr = isPostExercise ? heartRateBpm > postWorkoutHrCap : heartRateBpm > ranges.hrElevatedHigh;
+  const isCriticalHr =
+    (isPostExercise ? heartRateBpm > Math.min(205, postWorkoutHrCap + 30) : heartRateBpm > ranges.hrCriticalHigh) ||
+    heartRateBpm < ranges.hrCriticalLow;
+  const isLowHr = heartRateBpm > 0 && heartRateBpm < ranges.hrLow;
 
-  // 4. Respiration Rate Triage
-  const isHighRr = hasValidRr && (isPostExercise ? respirationRateRpm > 30 : respirationRateRpm > 24);
-  const isLowRr = hasValidRr && respirationRateRpm < 10;
+  // 4. Age-Adjusted Respiration Rate Triage
+  const isHighRr = hasValidRr && (isPostExercise ? respirationRateRpm > ranges.rrElevatedHigh + 6 : respirationRateRpm > ranges.rrElevatedHigh);
+  const isLowRr = hasValidRr && respirationRateRpm < ranges.rrLow;
+  const isCriticalRr = hasValidRr && (respirationRateRpm >= ranges.rrCriticalHigh || respirationRateRpm < ranges.rrCriticalLow);
 
   if (
     hasSevereAsymmetry ||
     isCriticalHr ||
-    (isSymptomatic && (heartRateBpm > 110 || heartRateBpm < 48)) ||
-    (isFeverish && heartRateBpm > 135)
+    isCriticalRr ||
+    (isSymptomatic && (heartRateBpm > ranges.hrElevatedHigh + 10 || heartRateBpm < ranges.hrLow - 2)) ||
+    (isFeverish && heartRateBpm > ranges.hrCriticalHigh - 5)
   ) {
     severityLevel = 'CRITICAL';
   } else if (hasModerateAsymmetry || isHighHr || isLowHr || isHighRr || isLowRr || isSymptomatic) {
@@ -186,24 +342,24 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   }
 
   if (isCriticalHr) {
-    observations.push(`Heart rate is recorded at ${heartRateBpm} BPM, which is significantly outside typical resting ranges.`);
+    observations.push(`Heart rate is recorded at ${heartRateBpm} BPM, which is outside expected resting limits for ${ranges.cohortLabel} (${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
     actionableAdvice.push('Sit down calmly, rest for 5 minutes, and seek clinical advice if experiencing chest tightness or dizziness.');
-  } else if (isPostExercise && heartRateBpm > 100) {
+  } else if (isPostExercise && heartRateBpm > ranges.hrNormalMax) {
     observations.push(`Heart rate is ${heartRateBpm} BPM, consistent with normal post-workout cardiovascular recovery.`);
     actionableAdvice.push('Cool down gradually, hydrate with water, and re-scan after 10 minutes of seated rest.');
-  } else if (isFeverish && heartRateBpm > 100) {
-    observations.push(`Heart rate is elevated at ${heartRateBpm} BPM, which commonly accompanies a febrile response.`);
+  } else if (isFeverish && heartRateBpm > ranges.hrNormalMax) {
+    observations.push(`Heart rate is elevated at ${heartRateBpm} BPM for ${ranges.cohortLabel}, which commonly accompanies a febrile response.`);
     actionableAdvice.push('Rest comfortably, stay hydrated with fluids, monitor your temperature, and consult a clinician if fever or rapid pulse persists.');
-  } else if (isStressed && heartRateBpm > 100) {
+  } else if (isStressed && heartRateBpm > ranges.hrNormalMax) {
     observations.push(`Heart rate is mildly elevated at ${heartRateBpm} BPM, consistent with acute stress or sympathetic activation.`);
     actionableAdvice.push('Take 2 minutes of slow paced breathing (4-second inhale, 6-second exhale) and re-scan once settled.');
   } else if (isHighHr) {
-    observations.push(`Heart rate is elevated at ${heartRateBpm} BPM (tachycardia pattern).`);
+    observations.push(`Heart rate is elevated at ${heartRateBpm} BPM for ${ranges.cohortLabel} (tachycardia pattern; typical rest ${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
     actionableAdvice.push('Remain seated, breathe slowly, and hydrate if you have recently been active or stressed.');
   } else if (isLowHr) {
-    observations.push(`Heart rate is resting at ${heartRateBpm} BPM (bradycardia pattern).`);
+    observations.push(`Heart rate is low at ${heartRateBpm} BPM for ${ranges.cohortLabel} (bradycardia pattern; typical rest ${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
   } else {
-    observations.push(`Heart rate is within normal resting range at ${heartRateBpm} BPM.`);
+    observations.push(`Heart rate is within normal resting range for ${ranges.cohortLabel} at ${heartRateBpm} BPM (${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
   }
 
   if (isSymptomatic) {
@@ -211,12 +367,23 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
   }
 
   if (isHighRr) {
-    observations.push(`Respiration rate is elevated at ${respirationRateRpm} breaths per minute.`);
+    observations.push(`Respiration rate is elevated at ${respirationRateRpm} breaths per minute for ${ranges.cohortLabel} (typical ${ranges.rrNormalMin}-${ranges.rrNormalMax} RPM).`);
     actionableAdvice.push('Focus on steady, deep abdominal breaths to help regulate breathing cadence.');
   } else if (isLowRr) {
-    observations.push(`Respiration rate is slow at ${respirationRateRpm} breaths per minute.`);
+    observations.push(`Respiration rate is slow at ${respirationRateRpm} breaths per minute (typical ${ranges.rrNormalMin}-${ranges.rrNormalMax} RPM).`);
   } else if (hasValidRr) {
-    observations.push(`Respiration is regular at ${respirationRateRpm} breaths per minute.`);
+    observations.push(`Respiration is regular for ${ranges.cohortLabel} at ${respirationRateRpm} breaths per minute.`);
+  }
+
+  if (telemetry.hrvRmssdMs !== undefined && Number.isFinite(telemetry.hrvRmssdMs)) {
+    const rmssd = telemetry.hrvRmssdMs;
+    const ageStressLabel =
+      rmssd >= ranges.rmssdLowStressFloor
+        ? 'calm parasympathetic balance'
+        : rmssd >= ranges.rmssdModerateFloor
+          ? 'moderate autonomic balance'
+          : 'elevated autonomic load';
+    observations.push(`Heart rate variability (${rmssd} ms RMSSD) reflects ${ageStressLabel} for ${ranges.cohortLabel}.`);
   }
 
   if (vascularTone && vascularTone !== 'N/A' && crestTimeMs !== undefined) {
@@ -279,9 +446,11 @@ const GUIDANCE_CACHE_TTL_MS = 10 * 60_000;
 const guidanceCache = new Map<string, { expiresAt: number; value: TriageCompanionOutput }>();
 
 const COMMON_ALLOWED_NUMBERS = [
-  '0', '1', '2', '3', '4', '5', '6', '8', '10', '12', '15', '20', '24', '30', '35', '40',
-  '45', '48', '50', '60', '72', '90', '100', '110', '120', '140', '150', '160', '180', '200',
-  '911', '112', '999',
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16',
+  '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '30', '32', '34', '35',
+  '38', '40', '42', '45', '48', '50', '55', '60', '65', '70', '72', '75', '80', '85', '90', '95',
+  '100', '105', '110', '115', '120', '125', '130', '135', '140', '145', '150', '160', '165',
+  '170', '175', '180', '200', '911', '112', '999',
 ];
 
 function collectAllowedNumbers(value: unknown): Set<string> {
@@ -332,8 +501,17 @@ async function queryVercelCompanionProxy(
       : '';
   const combinedContext = [input.patientContext, lightingNote].filter(Boolean).join('. ') || undefined;
 
+  const ranges = getAgeAdjustedVitalsRanges(input.age, input.sex);
   const payload = {
     mode: input.mode,
+    age: ranges.age,
+    sex: ranges.sex,
+    referenceRange: {
+      cohort: ranges.cohortLabel,
+      normalHrBpm: `${ranges.hrNormalMin}-${ranges.hrNormalMax}`,
+      normalRrRpm: `${ranges.rrNormalMin}-${ranges.rrNormalMax}`,
+      note: ranges.clinicalNote,
+    },
     telemetry: buildSanitizedTelemetryPayload(input.telemetry),
     baselineDelta: input.baselineDelta,
     patientContext: combinedContext,
@@ -417,6 +595,8 @@ export async function getTriageGuidance(input: TriageCompanionInput): Promise<Tr
   // Reuse recent identical results so repeated taps do not spend API credits.
   const cacheKey = JSON.stringify({
     mode: input.mode,
+    age: input.age,
+    sex: input.sex,
     telemetry: buildSanitizedTelemetryPayload(input.telemetry),
     baselineDelta: input.baselineDelta,
     patientContext: input.patientContext,

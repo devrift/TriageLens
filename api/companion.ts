@@ -8,6 +8,8 @@
 
 interface CompanionRequestBody {
   mode?: 'face' | 'finger';
+  age?: number;
+  sex?: string;
   telemetry?: Record<string, unknown>;
   baselineDelta?: Record<string, unknown>;
   patientContext?: string;
@@ -65,11 +67,13 @@ function setCachedCompanion(key: string, value: Record<string, unknown>): void {
   companionCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
 }
 
-// Numbers the model may mention without inventing them (small thresholds and rounding).
+// Numbers the model may mention without inventing them (small thresholds, rounding, and clinical age bands).
 const COMMON_ALLOWED_NUMBERS = [
-  '0', '1', '2', '3', '4', '5', '6', '8', '10', '12', '15', '20', '24', '30', '35', '40',
-  '45', '48', '50', '60', '72', '90', '100', '110', '120', '140', '150', '160', '180', '200',
-  '911', '112', '999',
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16',
+  '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '30', '32', '34', '35',
+  '38', '40', '42', '45', '48', '50', '55', '60', '65', '70', '72', '75', '80', '85', '90', '95',
+  '100', '105', '110', '115', '120', '125', '130', '135', '140', '145', '150', '160', '165',
+  '170', '175', '180', '200', '911', '112', '999',
 ];
 
 function collectAllowedNumbers(payload: unknown): Set<string> {
@@ -107,7 +111,8 @@ function clampText(value: unknown, maxLength: number): string {
 
 const LLM_RULES =
   'You are TriageLens, a careful non-diagnostic screening assistant. ' +
-  'Use ONLY the numbers present in the input data. Never invent or estimate numbers, diagnoses, diseases, medicines, or facts. ' +
+  'Evaluate pulse, breathing rate, and HRV stress against the provided age, sex, and referenceRange for this person. ' +
+  'Use ONLY the numbers present in the input data or standard clinical bands shown in referenceRange. Never invent diagnoses, diseases, or medicines. ' +
   'Never say the app diagnoses or rules out a condition. Keep summaryText under 140 characters and guidanceText under 260 characters. ' +
   'Return 1 to 3 short actionableAdvice items. Reply with strict JSON only: ' +
   '{"summaryText":"","guidanceText":"","severityLevel":"NORMAL|ELEVATED|CRITICAL|INVALID","actionableAdvice":[""]}.';
@@ -202,10 +207,28 @@ function sanitizeTelemetry(raw: Record<string, unknown>): Record<string, unknown
   };
 }
 
+function getServerAgeRanges(age?: number) {
+  const validAge = typeof age === 'number' && Number.isFinite(age) && age >= 1 && age <= 120 ? Math.round(age) : undefined;
+  if (validAge !== undefined && validAge <= 5) {
+    return { cohort: 'early childhood (1-5 yrs)', age: validAge, hrNormalMin: 80, hrNormalMax: 130, hrLow: 75, hrHigh: 135, hrCritLow: 60, hrCritHigh: 165, rrNormalMin: 20, rrNormalMax: 30, rrLow: 16, rrHigh: 32, rrCritLow: 12, rrCritHigh: 40 };
+  }
+  if (validAge !== undefined && validAge <= 12) {
+    return { cohort: 'school age (6-12 yrs)', age: validAge, hrNormalMin: 70, hrNormalMax: 115, hrLow: 65, hrHigh: 115, hrCritLow: 55, hrCritHigh: 145, rrNormalMin: 16, rrNormalMax: 25, rrLow: 12, rrHigh: 26, rrCritLow: 10, rrCritHigh: 34 };
+  }
+  if (validAge !== undefined && validAge <= 17) {
+    return { cohort: 'adolescent (13-17 yrs)', age: validAge, hrNormalMin: 60, hrNormalMax: 105, hrLow: 55, hrHigh: 105, hrCritLow: 45, hrCritHigh: 135, rrNormalMin: 12, rrNormalMax: 22, rrLow: 10, rrHigh: 24, rrCritLow: 8, rrCritHigh: 30 };
+  }
+  if (validAge !== undefined && validAge >= 65) {
+    return { cohort: 'older adult (65+ yrs)', age: validAge, hrNormalMin: 55, hrNormalMax: 95, hrLow: 50, hrHigh: 100, hrCritLow: 42, hrCritHigh: 130, rrNormalMin: 12, rrNormalMax: 22, rrLow: 10, rrHigh: 24, rrCritLow: 8, rrCritHigh: 28 };
+  }
+  return { cohort: validAge !== undefined ? `adult (${validAge} yrs)` : 'adult', age: validAge, hrNormalMin: 55, hrNormalMax: 100, hrLow: 50, hrHigh: 100, hrCritLow: 40, hrCritHigh: 140, rrNormalMin: 12, rrNormalMax: 20, rrLow: 10, rrHigh: 24, rrCritLow: 8, rrCritHigh: 28 };
+}
+
 function computeClinicalFloor(
   mode: string,
   telemetry: Record<string, unknown>,
-  patientContext?: string
+  patientContext?: string,
+  age?: number
 ): SeverityLevel {
   const hr = Number(telemetry.heartRateBpm);
   const rr = Number(telemetry.respirationRateRpm);
@@ -216,6 +239,7 @@ function computeClinicalFloor(
     return 'INVALID';
   }
 
+  const ranges = getServerAgeRanges(age);
   const ctx = (patientContext || '').toLowerCase();
   const isPostExercise = ctx.includes('workout') || ctx.includes('exercise');
   const isFeverish = ctx.includes('fever');
@@ -225,19 +249,22 @@ function computeClinicalFloor(
   const hasSevereAsymmetry = safeAsym >= 0.12 && mode === 'face';
   const hasModerateAsymmetry = safeAsym >= 0.08 && safeAsym < 0.12 && mode === 'face';
 
-  const isCriticalHr = (isPostExercise ? hr > 175 : hr > 140) || hr < 40;
-  const isHighHr = isPostExercise ? hr > 145 : hr > 100;
-  const isLowHr = hr > 0 && hr < 50;
+  const postWorkoutCap = Math.min(200, Math.max(145, (ranges.age ? 220 - ranges.age : 185) * 0.8));
+  const isCriticalHr = (isPostExercise ? hr > Math.min(205, postWorkoutCap + 30) : hr > ranges.hrCritHigh) || hr < ranges.hrCritLow;
+  const isHighHr = isPostExercise ? hr > postWorkoutCap : hr > ranges.hrHigh;
+  const isLowHr = hr > 0 && hr < ranges.hrLow;
 
   const hasValidRr = Number.isFinite(rr) && rr > 0;
-  const isHighRr = hasValidRr && (isPostExercise ? rr > 30 : rr > 24);
-  const isLowRr = hasValidRr && rr < 10;
+  const isHighRr = hasValidRr && (isPostExercise ? rr > ranges.rrHigh + 6 : rr > ranges.rrHigh);
+  const isLowRr = hasValidRr && rr < ranges.rrLow;
+  const isCriticalRr = hasValidRr && (rr >= ranges.rrCritHigh || rr < ranges.rrCritLow);
 
   if (
     hasSevereAsymmetry ||
     isCriticalHr ||
-    (isSymptomatic && (hr > 110 || hr < 48)) ||
-    (isFeverish && hr > 135)
+    isCriticalRr ||
+    (isSymptomatic && (hr > ranges.hrHigh + 10 || hr < ranges.hrLow - 2)) ||
+    (isFeverish && hr > ranges.hrCritHigh - 5)
   ) {
     return 'CRITICAL';
   }
@@ -470,7 +497,12 @@ export default async function handler(req: any, res: any): Promise<void> {
 
   const safeTelemetry = sanitizeTelemetry(body.telemetry);
   const patientContext = typeof body.patientContext === 'string' ? body.patientContext.slice(0, 200) : undefined;
-  const floor = computeClinicalFloor(mode, safeTelemetry, patientContext);
+  const age = typeof body.age === 'number' && Number.isFinite(body.age) && body.age >= 1 && body.age <= 120
+    ? Math.round(body.age)
+    : undefined;
+  const sex = typeof body.sex === 'string' && body.sex.trim() ? body.sex.trim().toLowerCase().slice(0, 20) : undefined;
+  const ranges = getServerAgeRanges(age);
+  const floor = computeClinicalFloor(mode, safeTelemetry, patientContext, age);
 
   if (floor === 'INVALID') {
     res.status(200).json({
@@ -490,6 +522,13 @@ export default async function handler(req: any, res: any): Promise<void> {
 
   const sanitizedPayload = {
     mode,
+    age,
+    sex,
+    referenceRange: {
+      cohort: ranges.cohort,
+      normalHrBpm: `${ranges.hrNormalMin}-${ranges.hrNormalMax}`,
+      normalRrRpm: `${ranges.rrNormalMin}-${ranges.rrNormalMax}`,
+    },
     telemetry: safeTelemetry,
     baselineDelta: sanitizeBaselineDelta(body.baselineDelta),
     patientContext,

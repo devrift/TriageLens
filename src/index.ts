@@ -24,6 +24,7 @@ export { FingerEngine } from './core/FingerEngine';
 export {
   BiquadFilter,
   BiquadCascade,
+  ChrominanceRppg,
   GreenRedDiff,
   PlaneOrthogonalToSkin,
   PeakDetector,
@@ -59,7 +60,9 @@ export {
 export {
   getTriageGuidance,
   generateOfflineGuidance,
+  getAgeAdjustedVitalsRanges,
   speakGuidance,
   stopSpeaking,
+  type AgeAdjustedVitalsRanges,
   type TtsSpeechOptions,
 } from './services/triageCompanion';

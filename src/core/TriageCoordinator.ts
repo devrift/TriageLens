@@ -690,7 +690,7 @@ export class TriageCoordinator {
       this.activeFaceChannelId = bestChanId;
 
       // Guard ~6-7s FFT transition and hardware EV/torch settling against false POOR_SNR aborts
-      const liveAbortSqiFloor = Math.max(0.20, Math.min(this.config.sqiThreshold * 0.45, 0.30));
+      const liveAbortSqiFloor = Math.max(0.14, Math.min(this.config.sqiThreshold * 0.32, 0.21));
       const sqiSettled =
         this.sqiBufferFullSince > 0 &&
         now - this.sqiBufferFullSince >= 1500 &&
@@ -1061,7 +1061,14 @@ export class TriageCoordinator {
     }
 
     if (this.state === 'ACQUIRING') {
-      this.acquiredRawSamples.push(this.mode === 'face' ? grPulse : pulse);
+      if (this.mode === 'face') {
+        const sumRgb = r + g + b;
+        // Gain-invariant chromatic green baseline preserves 0.12-0.55 Hz breathing without 1.5s mean subtraction
+        const normGreenResp = sumRgb > 15.0 ? -(g / sumRgb) : 0.0;
+        this.acquiredRawSamples.push(normGreenResp);
+      } else {
+        this.acquiredRawSamples.push(pulse);
+      }
     }
 
     const displaySample = this.mode === 'face'

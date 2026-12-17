@@ -161,10 +161,10 @@ export class FaceMeshEngine {
     maxYawDeg: 24,
     maxPitchDeg: 24,
     maxRollDeg: 15,
-    minFaceArea: 0.06,
-    maxFaceArea: 0.72,
-    maxCenterOffsetX: 0.16,
-    maxCenterOffsetY: 0.18,
+    minFaceArea: 0.055,
+    maxFaceArea: 0.74,
+    maxCenterOffsetX: 0.18,
+    maxCenterOffsetY: 0.20,
   } as const;
 
   private faceMesh: FaceMesh | null = null;
@@ -562,12 +562,15 @@ export class FaceMeshEngine {
       sumCr += cr;
       gray[i] = luma;
       sumGray += luma;
+      const isNeutralGrey =
+        Math.abs(r - g) <= 2 && Math.abs(g - b) <= 2 && Math.abs(r - b) <= 2;
       if (
-        luma >= 28 && luma <= 248 &&
-        cr >= 130 && cr <= 184 &&
-        cb >= 70 && cb <= 138 &&
-        sat <= 0.68 &&
-        r >= g * 0.82 && r >= b * 0.95
+        luma >= 22 && luma <= 250 &&
+        !isNeutralGrey &&
+        cr >= 122 && cr <= 185 &&
+        cb >= 68 && cb <= 146 &&
+        sat <= 0.70 &&
+        r >= g * 0.80 && r >= b * 0.80
       ) {
         skinLike++;
       }
@@ -598,11 +601,11 @@ export class FaceMeshEngine {
     const edge = edgeCount > 0 ? edgeSum / edgeCount : 0;
     const skinFraction = skinLike / pixelCount;
     let reason: FaceAppearanceResult['reason'];
-    if (meanSat > 0.58 || meanCr > 186) {
+    if (meanSat > 0.72 || meanCr > 180) {
       reason = 'TOO_RED';
-    } else if (skinFraction < 0.22) {
+    } else if (skinFraction < 0.14) {
       reason = 'NOT_SKIN';
-    } else if (textureStd < 4.0 || edge < 1.4) {
+    } else if (textureStd < 3.6 || edge < 1.2) {
       reason = 'FLAT_IMAGE';
     }
     return {
@@ -820,8 +823,8 @@ export class FaceMeshEngine {
         this.missedLandmarkFrames = 0;
       }
     } else if (this.lastValidLandmarks) {
-      // Reuse the last mesh only briefly while the next WASM result is still in flight.
-      const staleLimitMs = this.faceMeshInFlight ? 400 : 180;
+      // Reuse the last mesh smoothly while the next WASM result is still in flight on slower devices.
+      const staleLimitMs = this.faceMeshInFlight ? 900 : 280;
       if (now - this.lastFreshLandmarksAt <= staleLimitMs) {
         landmarks = this.lastValidLandmarks;
         this.missedLandmarkFrames++;
@@ -1027,9 +1030,9 @@ export class FaceMeshEngine {
           pg < 250 &&
           pb < 248 &&
           pr + pg + pb > 45 &&
-          pr >= pg * 0.88 &&
-          pr >= pb * 0.88 &&
-          pg <= pr * 1.12
+          pr >= pg * 0.86 &&
+          pr >= pb * 0.80 &&
+          pg <= pr * 1.14
         ) {
           skinR += pr;
           skinG += pg;
