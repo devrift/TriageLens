@@ -1597,7 +1597,7 @@ export function fuseHeartRateEstimates(
       peakBpm <= 165.0 &&
       ((swayProtectedRegular && sqi < 0.78) ||
         (steadyIbi && peakBpm <= 105.0 && sqi < 0.80) ||
-        (fftBpm < 55.0 && ibiStats !== undefined && ibiStats.count >= 3 && ibiStats.coefficientOfVariation <= 0.25) ||
+        (fftBpm < 47.0 && ibiStats !== undefined && ibiStats.count >= 4 && ibiStats.coefficientOfVariation <= 0.22) ||
         (fftBpm < 51.5 && peakBpm >= 84.0 && peakBpm <= 125.0 && moderateIbi && fftNearHalfOfPeak && sqi < 0.78))
     ) {
       return peakBpm;

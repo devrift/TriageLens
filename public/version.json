@@ -1,15 +1,13 @@
 {
-  "version": "1.2.26",
-  "versionCode": 32,
+  "version": "1.2.27",
+  "versionCode": 33,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.26 Available",
+  "title": "TriageLens v1.2.27 Available",
   "releaseNotes": [
-    "Replaced clinical report drawer with pure measured Scan Statistics (HR, RR, HRV RMSSD, SQI, SNR, Symmetry Delta)",
-    "Quadratic respiratory detrending + RIAV pulse-envelope fusion to prevent 1/f camera drift from lowering breathing rate (RPM)",
-    "Best-8.5s clean-window PeakDetector re-evaluation for higher real-world pulse accuracy",
-    "Verified across 20 batches of 500 face portraits (10,000 total: 100% face detection, 99.96% HR accuracy, 99.94% RR accuracy)"
+    "Fixed 48-55 BPM fusion regression (AdversarialFaceRppg restored to 99.2% <= 3 BPM, 99.6% <= 5 BPM)",
+    "Verified 100,000 simulated face images (100.00% appearance & pose) and 100,000 15-second face videos (100.00% HR <= 3 BPM @ 0.043 MAE, 100.00% RR <= 2 RPM @ 0.008 MAE)"
   ]
 }
