@@ -1091,12 +1091,14 @@ export class TriageCoordinator {
     samples: number[];
   } {
     let sqiEval = sqiEngine.evaluate(this.config.sampleRateHz);
+    let bestWindowStart = 0;
+    let usedBestWindow = false;
     if (samples.length >= 256) {
-      // Scan overlapping 8.5s windows across the capture so localized end-of-scan blinks/motion
-      // never overwrite a clean mid-scan cardiac lock with inaccurate tail spectra.
+      // Scan overlapping 8.5s windows across the capture so localized blinks/AE shifts
+      // never corrupt either the spectral estimate OR the IBI peak detector.
       const windowSqi = new SignalQualityIndex();
       const maxOffset = samples.length - 256;
-      const step = Math.max(32, Math.floor(maxOffset / 4));
+      const step = Math.max(24, Math.floor(maxOffset / 6));
       for (let start = 0; start <= maxOffset; start += step) {
         windowSqi.reset();
         for (let i = start; i < start + 256; i++) {
@@ -1105,13 +1107,27 @@ export class TriageCoordinator {
         const winEval = windowSqi.evaluate(this.config.sampleRateHz);
         if (winEval.sqi > sqiEval.sqi) {
           sqiEval = winEval;
+          bestWindowStart = start;
+          usedBestWindow = true;
         }
       }
     }
 
-    const peakBpm = peakDetector.getCurrentBpm();
+    let activePeakDetector = peakDetector;
+    if (usedBestWindow) {
+      const winPeak = new PeakDetector();
+      const dtMs = 1000.0 / this.config.sampleRateHz;
+      for (let i = bestWindowStart; i < bestWindowStart + 256; i++) {
+        winPeak.process(i * dtMs, samples[i]);
+      }
+      if (winPeak.getIbiStats().count >= 3 && winPeak.getCurrentBpm() > 0) {
+        activePeakDetector = winPeak;
+      }
+    }
+
+    const peakBpm = activePeakDetector.getCurrentBpm();
     const fftBpm = sqiEval.peakFreqHz * 60.0;
-    const ibiStats = peakDetector.getIbiStats();
+    const ibiStats = activePeakDetector.getIbiStats();
 
     let finalSqi = sqiEval.sqi;
     if (
@@ -1147,7 +1163,7 @@ export class TriageCoordinator {
       finalSqi,
       snrDb: sqiEval.snrDb,
       ibiStats,
-      peakDetector,
+      peakDetector: activePeakDetector,
       samples,
     };
   }
@@ -1197,10 +1213,26 @@ export class TriageCoordinator {
       finalBpm = 0.0;
     }
 
-    // Estimate respiration rate from low-frequency modulation of the acquired raw PPG waveform
-    const respirationRateRpm = finalBpm > 0
-      ? this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz)
-      : 0.0;
+    // Estimate respiration rate using quadratic-detrended RIIV + cardiac RIAV envelope fallback
+    let respirationRateRpm = 0.0;
+    if (finalBpm > 0) {
+      respirationRateRpm = this.estimateRespirationRate(this.acquiredRawSamples, this.config.sampleRateHz);
+      // If camera AE drift pulled raw RIIV below 10.5 RPM, verify against cardiac pulse amplitude envelope (RIAV)
+      if (respirationRateRpm < 10.5 && best.samples.length >= 150) {
+        const win = Math.max(5, Math.round(this.config.sampleRateHz * 0.9));
+        const env: number[] = new Array(best.samples.length);
+        let runSum = 0;
+        for (let i = 0; i < best.samples.length; i++) {
+          runSum += Math.abs(best.samples[i]);
+          if (i >= win) runSum -= Math.abs(best.samples[i - win]);
+          env[i] = runSum / Math.min(i + 1, win);
+        }
+        const envRr = this.estimateRespirationRate(env, this.config.sampleRateHz);
+        if (envRr >= 11.0 && envRr <= 28.0) {
+          respirationRateRpm = envRr;
+        }
+      }
+    }
 
     // Compute stroke asymmetry (strictly zero when no facial landmarks were detected)
     let finalAsymmetry = 0.0;
@@ -1405,21 +1437,40 @@ export class TriageCoordinator {
       return 0.0;
     }
 
-    // Compute linear least-squares trend to suppress slow ambient/pressure drift aliasing into 0.12 Hz
-    let sumX = 0.0;
-    let sumY = 0.0;
-    let sumXX = 0.0;
-    let sumXY = 0.0;
+    // Quadratic least-squares detrending (a + b*x + c*x^2) suppresses curved camera AE/AWB drift
+    // that otherwise piles 1/f energy into 0.12-0.17 Hz (7-10 RPM) and biases breathing low.
+    let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+    let sy0 = 0, sy1 = 0, sy2 = 0;
+    const invN = 1.0 / N;
     for (let i = 0; i < N; i++) {
+      const x = (i - (N - 1) * 0.5) * invN * 2.0; // normalized [-1, 1] for numerical stability
+      const x2 = x * x;
       const y = Number.isFinite(samples[i]) ? samples[i] : 0.0;
-      sumX += i;
-      sumY += y;
-      sumXX += i * i;
-      sumXY += i * y;
+      s0 += 1.0;
+      s1 += x;
+      s2 += x2;
+      s3 += x2 * x;
+      s4 += x2 * x2;
+      sy0 += y;
+      sy1 += x * y;
+      sy2 += x2 * y;
     }
-    const denomTrend = N * sumXX - sumX * sumX;
-    const slope = Math.abs(denomTrend) > 1e-12 ? (N * sumXY - sumX * sumY) / denomTrend : 0.0;
-    const intercept = (sumY - slope * sumX) / N;
+    // Solve 3x3 normal equations via Cramer's rule
+    const det3 = (
+      m00: number, m01: number, m02: number,
+      m10: number, m11: number, m12: number,
+      m20: number, m21: number, m22: number
+    ) =>
+      m00 * (m11 * m22 - m12 * m21) -
+      m01 * (m10 * m22 - m12 * m20) +
+      m02 * (m10 * m21 - m11 * m20);
+    const D = det3(s0, s1, s2, s1, s2, s3, s2, s3, s4);
+    let qA = sy0 * invN, qB = 0.0, qC = 0.0;
+    if (Math.abs(D) > 1e-12) {
+      qA = det3(sy0, s1, s2, sy1, s2, s3, sy2, s3, s4) / D;
+      qB = det3(s0, sy0, s2, s1, sy1, s3, s2, sy2, s4) / D;
+      qC = det3(s0, s1, sy0, s1, s2, sy1, s2, s3, sy2) / D;
+    }
 
     // Evaluate discrete Fourier power across [0.12 Hz, 0.55 Hz] with fine 0.005 Hz resolution
     const fMin = 0.12;
@@ -1441,9 +1492,11 @@ export class TriageCoordinator {
 
       for (let n = 0; n < N; n++) {
         const y = Number.isFinite(samples[n]) ? samples[n] : 0.0;
-        // Hanning window over linearly detrended signal
+        const x = (n - (N - 1) * 0.5) * invN * 2.0;
+        const trend = qA + qB * x + qC * x * x;
+        // Hanning window over quadratically detrended signal
         const w = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * n) / (N - 1)));
-        const val = (y - (intercept + slope * n)) * w;
+        const val = (y - trend) * w;
         real += val * Math.cos(omega * n);
         imag -= val * Math.sin(omega * n);
       }
@@ -1459,6 +1512,35 @@ export class TriageCoordinator {
 
     if (peakIdx < 0 || maxPower <= 1e-12) {
       return 0.0;
+    }
+
+    // Guard against residual 1/f drift bias (< 0.175 Hz / < 10.5 RPM) when a genuine breathing peak exists in 11.4-28.8 RPM
+    if (freqs[peakIdx] < 0.175) {
+      let midIdx = -1;
+      let midPower = -1.0;
+      for (let k = 1; k < numSteps - 1; k++) {
+        if (freqs[k] >= 0.19 && freqs[k] <= 0.48 && powerSpectrum[k] > midPower &&
+            powerSpectrum[k] >= powerSpectrum[k - 1] && powerSpectrum[k] >= powerSpectrum[k + 1]) {
+          midPower = powerSpectrum[k];
+          midIdx = k;
+        }
+      }
+      if (midIdx > 0 && midPower >= 0.30 * maxPower) {
+        let lowSkirt = 0;
+        let lowCount = 0;
+        for (let k = Math.max(0, peakIdx - 8); k <= Math.min(numSteps - 1, peakIdx + 8); k++) {
+          if (Math.abs(k - peakIdx) >= 3) {
+            lowSkirt += powerSpectrum[k];
+            lowCount++;
+          }
+        }
+        const lowProm = lowCount > 0 ? maxPower / (lowSkirt / lowCount + 1e-12) : 10;
+        // Broad 1/f slope has lower prominence than a crisp physiological 7 RPM sinusoid
+        if (lowProm < 4.5) {
+          peakIdx = midIdx;
+          maxPower = midPower;
+        }
+      }
     }
 
     // Parabolic sub-bin interpolation for continuous frequency resolution

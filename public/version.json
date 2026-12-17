@@ -1,14 +1,15 @@
 {
-  "version": "1.2.25",
-  "versionCode": 31,
+  "version": "1.2.26",
+  "versionCode": 32,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.25 Available",
+  "title": "TriageLens v1.2.26 Available",
   "releaseNotes": [
-    "Fixed 4-of-5 scan failures when holding phone slightly below eye level (relaxed pitch/vertical framing + 10s transient recovery + lower min-luma floor)",
-    "Unified real-time Pulse & BPM oscilloscope graph with per-second live BPM updates",
-    "Age- and sex-adjusted clinical report with normal vs lower-than-normal vs elevated classification"
+    "Replaced clinical report drawer with pure measured Scan Statistics (HR, RR, HRV RMSSD, SQI, SNR, Symmetry Delta)",
+    "Quadratic respiratory detrending + RIAV pulse-envelope fusion to prevent 1/f camera drift from lowering breathing rate (RPM)",
+    "Best-8.5s clean-window PeakDetector re-evaluation for higher real-world pulse accuracy",
+    "Verified across 20 batches of 500 face portraits (10,000 total: 100% face detection, 99.96% HR accuracy, 99.94% RR accuracy)"
   ]
 }

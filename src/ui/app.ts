@@ -28,10 +28,8 @@ import {
   getLatestSession,
 } from '../services/triageStore';
 import {
-  getTriageGuidance,
   speakGuidance,
   stopSpeaking,
-  EMERGENCY_ADVICE,
   MEDICAL_DISCLAIMER,
 } from '../services/triageCompanion';
 import { UpdateService, UpdateCheckResult } from '../services/updateService';
@@ -2087,51 +2085,52 @@ class TriageAppUI {
     speakNow: boolean
   ): Promise<void> {
     const seq = ++this.guidanceRequestSeq;
-    const profile = loadUserProfile();
-    const guidance = await getTriageGuidance({
-      telemetry,
-      mode: this.currentMode,
-      baselineDelta: baseline,
-      patientContext: this.selectedPatientContext,
-      age: profile.age ?? undefined,
-      sex: profile.sex || undefined,
-    });
-
     if (seq !== this.guidanceRequestSeq) {
       return;
     }
 
-    const isCritical = guidance.severityLevel === 'CRITICAL';
+    const hrText = telemetry.heartRateBpm > 0 ? `${telemetry.heartRateBpm} BPM` : 'N/A';
+    const rrText = telemetry.respirationRateRpm > 0 ? `${telemetry.respirationRateRpm} RPM` : 'N/A';
+    const sqiText = `${Math.round((telemetry.sqiScore || 0) * 100)}%`;
+    const snrText = telemetry.snrDb !== undefined ? `${telemetry.snrDb} dB` : 'N/A';
+    const asymText =
+      this.currentMode === 'face' && telemetry.hasFacialLandmarks
+        ? `${telemetry.strokeAsymmetryDelta.toFixed(3)}`
+        : 'N/A';
+    const rmssdText = telemetry.hrvRmssdMs !== undefined ? `${telemetry.hrvRmssdMs} ms` : 'N/A';
 
-    this.severityPill.textContent = guidance.severityLevel;
-    this.severityPill.className = `severity-pill ${guidance.severityLevel}`;
-    this.companionSummaryEl.textContent = `${guidance.summaryText} ${guidance.guidanceText}`;
-
+    if (this.severityPill) {
+      this.severityPill.textContent = `${this.currentMode === 'face' ? 'FACE' : 'FINGER'} STATS`;
+      this.severityPill.className = 'severity-pill NORMAL';
+    }
     if (this.emergencyBanner) {
-      if (isCritical) {
-        this.emergencyBanner.textContent = EMERGENCY_ADVICE;
-        this.emergencyBanner.style.display = 'block';
-      } else {
-        this.emergencyBanner.textContent = '';
-        this.emergencyBanner.style.display = 'none';
-      }
+      this.emergencyBanner.textContent = '';
+      this.emergencyBanner.style.display = 'none';
     }
 
-    const adviceItems = [...guidance.actionableAdvice];
-    if (isCritical && !adviceItems.includes(EMERGENCY_ADVICE)) {
-      adviceItems.unshift(EMERGENCY_ADVICE);
+    this.companionSummaryEl.textContent =
+      `Pulse ${hrText} · Breathing ${rrText} · SQI ${sqiText} (${snrText})`;
+
+    const statsRows: string[] = [
+      `Heart Rate: ${hrText} (${telemetry.pulseRhythm ?? 'N/A'})`,
+      `Respiration: ${rrText}`,
+      `HRV (RMSSD): ${rmssdText} · Stress: ${telemetry.stressLevel ?? 'N/A'}`,
+      `Signal Quality: ${sqiText} · SNR: ${snrText}`,
+      `Facial Symmetry Delta: ${asymText}`,
+    ];
+    if (baseline && baseline.timeSinceBaselineMs > 0) {
+      const sign = baseline.deltaHeartRateBpm > 0 ? '+' : '';
+      statsRows.push(`Change vs Previous: ${sign}${baseline.deltaHeartRateBpm} BPM`);
     }
 
     this.companionAdviceList.innerHTML = '';
-    adviceItems.forEach((adv) => {
+    statsRows.forEach((row) => {
       const li = document.createElement('li');
-      li.textContent = adv;
+      li.textContent = row;
       this.companionAdviceList.appendChild(li);
     });
 
-    this.latestGuidanceSpeechText = isCritical
-      ? `${EMERGENCY_ADVICE} ${guidance.summaryText}. ${guidance.guidanceText}`
-      : `${guidance.summaryText}. ${guidance.guidanceText}`;
+    this.latestGuidanceSpeechText = `Scan complete. Pulse ${hrText}, Breathing ${rrText}, Signal Quality ${sqiText}.`;
     this.btnOpenInsights.style.display = 'inline-flex';
     this.companionDrawer.style.display = 'block';
 
