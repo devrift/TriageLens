@@ -111,11 +111,11 @@ function clampText(value: unknown, maxLength: number): string {
 
 const LLM_RULES =
   'You are TriageLens, a careful non-diagnostic screening assistant. ' +
-  '1) Determine optical reading accuracy from sqiScore, snrDb, coherenceScore, hasFacialLandmarks, and lightingCondition. ' +
-  '2) Evaluate pulse, breathing rate, and HRV stress against the provided age, sex, and referenceRange for this person. ' +
-  'Use ONLY numbers present in the input data or standard clinical bands in referenceRange. Never invent diagnoses, diseases, or medicines. ' +
-  'Never say the app diagnoses or rules out a condition. Keep summaryText under 140 characters and guidanceText under 260 characters. ' +
-  'Return 1 to 3 short actionableAdvice items. Reply with strict JSON only: ' +
+  '1) Evaluate optical accuracy from sqiScore, snrDb, coherenceScore, hasFacialLandmarks, and lightingCondition. ' +
+  '2) Compare pulse, breathing rate, and HRV stress against the provided age, sex, and referenceRange. ' +
+  'Always state the normal range for this age. If pulse or breathing is below normal, explicitly say "lower than normal"; only say "elevated" if above the normal range. ' +
+  'Use ONLY numbers present in the input data or referenceRange. Never invent diagnoses, diseases, or medicines. ' +
+  'Keep summaryText under 140 characters and guidanceText under 260 characters. Return 1 to 3 short actionableAdvice items. Strict JSON only: ' +
   '{"summaryText":"","guidanceText":"","severityLevel":"NORMAL|ELEVATED|CRITICAL|INVALID","actionableAdvice":[""]}.';
 
 function normalizeLlmOutput(
@@ -250,7 +250,7 @@ function computeClinicalFloor(
 
   const safeAsym = Number.isFinite(asym) ? asym : 0;
   const hasSevereAsymmetry = safeAsym >= 0.12 && mode === 'face';
-  const hasModerateAsymmetry = safeAsym >= 0.08 && safeAsym < 0.12 && mode === 'face';
+  const hasModerateAsymmetry = safeAsym >= 0.10 && safeAsym < 0.12 && mode === 'face';
 
   const postWorkoutCap = Math.min(200, Math.max(145, (ranges.age ? 220 - ranges.age : 185) * 0.8));
   const isCriticalHr = (isPostExercise ? hr > Math.min(205, postWorkoutCap + 30) : hr > ranges.hrCritHigh) || hr < ranges.hrCritLow;
@@ -280,7 +280,7 @@ function computeClinicalFloor(
 }
 
 function normalizeSeverity(rawSeverity: unknown, floor: SeverityLevel): SeverityLevel {
-  if (floor === 'INVALID' || floor === 'CRITICAL') {
+  if (floor === 'INVALID' || floor === 'CRITICAL' || floor === 'NORMAL') {
     return floor;
   }
   if (typeof rawSeverity === 'string') {

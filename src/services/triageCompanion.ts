@@ -212,7 +212,7 @@ function normalizeSeverity(
   rawSeverity: unknown,
   offlineFloor: TriageCompanionOutput['severityLevel']
 ): TriageCompanionOutput['severityLevel'] {
-  if (offlineFloor === 'INVALID' || offlineFloor === 'CRITICAL') {
+  if (offlineFloor === 'INVALID' || offlineFloor === 'CRITICAL' || offlineFloor === 'NORMAL') {
     return offlineFloor;
   }
   if (typeof rawSeverity === 'string') {
@@ -295,7 +295,7 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
 
   // 2. Stroke Asymmetry (FAST Protocol) Check
   const hasSevereAsymmetry = hasSymmetryCheck && safeAsymmetry >= 0.12;
-  const hasModerateAsymmetry = hasSymmetryCheck && safeAsymmetry >= 0.08 && safeAsymmetry < 0.12;
+  const hasModerateAsymmetry = hasSymmetryCheck && safeAsymmetry >= 0.10 && safeAsymmetry < 0.12;
 
   const ctx = (patientContext || '').toLowerCase();
   const isPostExercise = ctx.includes('workout') || ctx.includes('exercise');
@@ -359,7 +359,7 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
     observations.push(`Heart rate is elevated at ${heartRateBpm} BPM for ${ranges.cohortLabel} (tachycardia pattern; typical rest ${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
     actionableAdvice.push('Remain seated, breathe slowly, and hydrate if you have recently been active or stressed.');
   } else if (isLowHr) {
-    observations.push(`Heart rate is low at ${heartRateBpm} BPM for ${ranges.cohortLabel} (bradycardia pattern; typical rest ${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
+    observations.push(`Heart rate is lower than normal for ${ranges.cohortLabel} at ${heartRateBpm} BPM (bradycardia pattern; expected ${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
   } else {
     observations.push(`Heart rate is within normal resting range for ${ranges.cohortLabel} at ${heartRateBpm} BPM (${ranges.hrNormalMin}-${ranges.hrNormalMax} BPM).`);
   }
@@ -372,7 +372,7 @@ export function generateOfflineGuidance(input: TriageCompanionInput): TriageComp
     observations.push(`Respiration rate is elevated at ${respirationRateRpm} breaths per minute for ${ranges.cohortLabel} (typical ${ranges.rrNormalMin}-${ranges.rrNormalMax} RPM).`);
     actionableAdvice.push('Focus on steady, deep abdominal breaths to help regulate breathing cadence.');
   } else if (isLowRr) {
-    observations.push(`Respiration rate is slow at ${respirationRateRpm} breaths per minute (typical ${ranges.rrNormalMin}-${ranges.rrNormalMax} RPM).`);
+    observations.push(`Respiration rate is lower than normal at ${respirationRateRpm} breaths per minute (expected ${ranges.rrNormalMin}-${ranges.rrNormalMax} RPM).`);
   } else if (hasValidRr) {
     observations.push(`Respiration is regular for ${ranges.cohortLabel} at ${respirationRateRpm} breaths per minute.`);
   }

@@ -901,10 +901,10 @@ export class TriageCoordinator {
         liveBpm = Math.round(fused * 10) / 10;
       }
     } else if (
-      peakBpm >= 35.0 &&
-      peakBpm <= 220.0 &&
-      ibiStats.count >= 4 &&
-      ibiStats.coefficientOfVariation <= 0.14
+      peakBpm >= 42.0 &&
+      peakBpm <= 190.0 &&
+      ibiStats.count >= 2 &&
+      ibiStats.coefficientOfVariation <= 0.18
     ) {
       liveBpm = Math.round(peakBpm * 10) / 10;
     }

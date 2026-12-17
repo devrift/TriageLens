@@ -204,9 +204,7 @@ class TriageAppUI {
   // Waveform & BPM Trend rolling buffers (only populated with real filtered samples)
   private readonly waveformPoints: number[] = [];
   private readonly bpmHistoryPoints: Array<{ tSec: number; bpm: number }> = [];
-  private chartViewMode: 'wave' | 'bpm' = 'wave';
-  private btnChartWave: HTMLButtonElement | null = null;
-  private btnChartBpm: HTMLButtonElement | null = null;
+  private lastLiveBpmDisplay: number | null = null;
   private waveformAnimId: number | null = null;
   private scanStartPerfTime: number = 0;
   private isSpeaking: boolean = false;
@@ -772,18 +770,6 @@ class TriageAppUI {
 
     this.btnPrimaryScan = document.getElementById('btn-primary-scan') as HTMLButtonElement;
     this.btnOpenInsights = document.getElementById('btn-open-insights') as HTMLButtonElement;
-    this.btnChartWave = document.getElementById('btn-chart-wave') as HTMLButtonElement | null;
-    this.btnChartBpm = document.getElementById('btn-chart-bpm') as HTMLButtonElement | null;
-
-    const setChartView = (mode: 'wave' | 'bpm') => {
-      this.chartViewMode = mode;
-      this.btnChartWave?.classList.toggle('active', mode === 'wave');
-      this.btnChartBpm?.classList.toggle('active', mode === 'bpm');
-      this.btnChartWave?.setAttribute('aria-selected', String(mode === 'wave'));
-      this.btnChartBpm?.setAttribute('aria-selected', String(mode === 'bpm'));
-    };
-    this.btnChartWave?.addEventListener('click', () => setChartView('wave'));
-    this.btnChartBpm?.addEventListener('click', () => setChartView('bpm'));
 
     this.btnPrimaryScan.addEventListener('click', () => {
       if (this.coordinator.isScanRunning() || this.isStartingScan) {
@@ -1575,6 +1561,7 @@ class TriageAppUI {
     this.hasActiveSignalSamples = false;
     this.waveformPoints.length = 0;
     this.bpmHistoryPoints.length = 0;
+    this.lastLiveBpmDisplay = null;
     this.btnOpenInsights.style.display = 'none';
     this.companionDrawer.style.display = 'none';
     this.progressBar.style.width = '0%';
@@ -1945,13 +1932,17 @@ class TriageAppUI {
 
     if (snap.heartRateBpm !== null && snap.heartRateBpm > 0) {
       const bpmVal = Math.round(snap.heartRateBpm * 10) / 10;
-      this.setNumericCardValue(this.hrEl, this.hrUnitEl, Math.round(bpmVal).toString(), 'BPM');
+      const roundedBpm = Math.round(bpmVal);
+      this.lastLiveBpmDisplay = roundedBpm;
+      this.setNumericCardValue(this.hrEl, this.hrUnitEl, roundedBpm.toString(), 'BPM');
+      const modeTag = this.currentMode === 'face' ? 'Face rPPG' : 'Finger Capillary';
+      this.waveformModeLabel.textContent = `${roundedBpm} BPM · ${modeTag}`;
       const tSec = Math.max(0, (performance.now() - this.scanStartPerfTime) / 1000);
       this.bpmHistoryPoints.push({ tSec, bpm: bpmVal });
       if (this.bpmHistoryPoints.length > 60) {
         this.bpmHistoryPoints.shift();
       }
-    } else {
+    } else if (this.lastLiveBpmDisplay === null) {
       this.hrEl.className = 'card-status-text';
       this.hrEl.textContent = 'Gathering...';
       this.hrUnitEl.textContent = '';
@@ -2470,72 +2461,31 @@ class TriageAppUI {
           const isScanning = this.coordinator.isScanRunning();
           const points = this.waveformPoints;
 
-          if (this.chartViewMode === 'bpm') {
+          if (isScanning && this.hasActiveSignalSamples && !this.isCalculationFrozen && points.length >= 10) {
+            // Subtle BPM trend sparkline behind live oscilloscope pulse wave (unified BioniChaos-style graph)
             const bpmPts = this.bpmHistoryPoints;
-            if (bpmPts.length === 0) {
-              this.waveformCtx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
-              this.waveformCtx.lineWidth = 1.2 * dpr;
-              this.waveformCtx.beginPath();
-              this.waveformCtx.moveTo(0, centerY);
-              this.waveformCtx.lineTo(w, centerY);
-              this.waveformCtx.stroke();
-              this.waveformCtx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-              this.waveformCtx.font = `500 ${Math.round(10 * dpr)}px Inter, system-ui, sans-serif`;
-              this.waveformCtx.textAlign = 'center';
-              this.waveformCtx.textBaseline = 'middle';
-              this.waveformCtx.fillText(isScanning ? 'Locking BPM trend…' : 'BPM Graph · Start scan to plot', w / 2, centerY - 12 * dpr);
-            } else {
+            if (bpmPts.length >= 2) {
               let minB = Infinity;
               let maxB = -Infinity;
               for (const p of bpmPts) {
                 if (p.bpm < minB) minB = p.bpm;
                 if (p.bpm > maxB) maxB = p.bpm;
               }
-              const pad = Math.max(8, (maxB - minB) * 0.25);
-              const loBpm = Math.max(35, Math.floor(minB - pad));
-              const hiBpm = Math.min(200, Math.ceil(maxB + pad));
-              const span = Math.max(10, hiBpm - loBpm);
-              const padX = 28 * dpr;
-              const padY = 12 * dpr;
-              const plotW = Math.max(10, w - padX - 10 * dpr);
+              const span = Math.max(12, (maxB - minB) * 1.6);
+              const midB = (minB + maxB) * 0.5;
+              const padY = 10 * dpr;
               const plotH = Math.max(10, h - padY * 2);
-              const mapY = (b: number) => padY + plotH - ((b - loBpm) / span) * plotH;
-              const mapX = (idx: number) =>
-                bpmPts.length === 1 ? padX + plotW * 0.5 : padX + (idx / (bpmPts.length - 1)) * plotW;
-
-              this.waveformCtx.fillStyle = 'rgba(255, 255, 255, 0.46)';
-              this.waveformCtx.font = `500 ${Math.round(9 * dpr)}px Inter, system-ui, sans-serif`;
-              this.waveformCtx.textAlign = 'left';
-              this.waveformCtx.textBaseline = 'middle';
-              this.waveformCtx.fillText(`${hiBpm}`, 4 * dpr, padY);
-              this.waveformCtx.fillText(`${loBpm}`, 4 * dpr, h - padY);
-
-              this.waveformCtx.strokeStyle = 'rgba(130, 225, 255, 0.92)';
-              this.waveformCtx.lineWidth = 2.0 * dpr;
-              this.waveformCtx.lineCap = 'round';
-              this.waveformCtx.lineJoin = 'round';
+              this.waveformCtx.strokeStyle = 'rgba(130, 225, 255, 0.42)';
+              this.waveformCtx.lineWidth = 1.3 * dpr;
               this.waveformCtx.beginPath();
               bpmPts.forEach((p, idx) => {
-                const x = mapX(idx);
-                const y = mapY(p.bpm);
-                if (idx === 0) this.waveformCtx.moveTo(x, y);
-                else this.waveformCtx.lineTo(x, y);
+                const bx = (idx / (bpmPts.length - 1)) * w;
+                const by = padY + plotH * 0.5 - ((p.bpm - midB) / span) * plotH * 0.75;
+                if (idx === 0) this.waveformCtx.moveTo(bx, by);
+                else this.waveformCtx.lineTo(bx, by);
               });
               this.waveformCtx.stroke();
-
-              this.waveformCtx.fillStyle = '#ffffff';
-              bpmPts.forEach((p, idx) => {
-                this.waveformCtx.beginPath();
-                this.waveformCtx.arc(mapX(idx), mapY(p.bpm), 2.1 * dpr, 0, Math.PI * 2);
-                this.waveformCtx.fill();
-              });
-
-              const lastBpm = bpmPts[bpmPts.length - 1].bpm;
-              this.waveformCtx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-              this.waveformCtx.textAlign = 'right';
-              this.waveformCtx.fillText(`${Math.round(lastBpm)} BPM`, w - 8 * dpr, padY + 2 * dpr);
             }
-          } else if (isScanning && this.hasActiveSignalSamples && !this.isCalculationFrozen && points.length >= 10) {
             // Plot REAL filtered capillary PPG samples strictly from DSP
             let localMax = 0.001;
             const tailStart = Math.max(0, points.length - 60);
