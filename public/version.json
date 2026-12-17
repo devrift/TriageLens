@@ -1,13 +1,13 @@
 {
-  "version": "1.2.27",
-  "versionCode": 33,
+  "version": "1.2.28",
+  "versionCode": 34,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.27 Available",
+  "title": "TriageLens v1.2.28 Available",
   "releaseNotes": [
-    "Fixed 48-55 BPM fusion regression (AdversarialFaceRppg restored to 99.2% <= 3 BPM, 99.6% <= 5 BPM)",
-    "Verified 100,000 simulated face images (100.00% appearance & pose) and 100,000 15-second face videos (100.00% HR <= 3 BPM @ 0.043 MAE, 100.00% RR <= 2 RPM @ 0.008 MAE)"
+    "Quiet Noir Instrument UI renewal on pure #000000 OLED black — matte hairline surfaces, 20px camera viewport, tabular telemetry, and flat minimal dock",
+    "Keeps all verified 100k face/video rPPG, quadratic+RIAV respiration, 30 FPS lock, and Scan Statistics"
   ]
 }
