@@ -117,6 +117,8 @@ class TriageAppUI {
   private nerveZoneStrip: HTMLElement | null = null;
   private nerveZoneSignature = '';
   private nerveStripHideTimer: number | null = null;
+  private smoothedOverlayLandmarks: Array<{ x: number; y: number }> | null = null;
+  private lastOverlayValidAt: number = 0;
   private rhythmEl!: HTMLElement;
   private rhythmSubEl!: HTMLElement;
   private stressEl!: HTMLElement;
@@ -1141,6 +1143,8 @@ class TriageAppUI {
     if (immediate) {
       this.nerveZoneStrip?.classList.remove('visible');
       this.nerveZoneSignature = '';
+      this.smoothedOverlayLandmarks = null;
+      this.lastOverlayValidAt = 0;
     } else {
       this.scheduleNerveStripHide();
     }
@@ -1164,18 +1168,39 @@ class TriageAppUI {
 
   private renderFaceOverlay(
     landmarks: Array<{ x: number; y: number }> | null,
-    nerveOverlay: NerveZoneOverlay[] | null = null
+    _nerveOverlay: NerveZoneOverlay[] | null = null
   ): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (
       !this.faceOverlayCtx ||
       !this.faceOverlayCanvas ||
-      !landmarks ||
-      landmarks.length < 42 ||
       this.currentMode !== 'face' ||
       !this.coordinator.isScanRunning()
     ) {
-      this.clearFaceOverlay(false);
+      this.clearFaceOverlay(true);
       return;
+    }
+
+    if (!landmarks || landmarks.length < 42) {
+      // Hold last smoothed tracer briefly across transient frame drops to prevent flicker
+      if (this.smoothedOverlayLandmarks && now - this.lastOverlayValidAt <= 380) {
+        landmarks = this.smoothedOverlayLandmarks;
+      } else {
+        this.clearFaceOverlay(false);
+        return;
+      }
+    } else {
+      this.lastOverlayValidAt = now;
+      if (!this.smoothedOverlayLandmarks || this.smoothedOverlayLandmarks.length !== landmarks.length) {
+        this.smoothedOverlayLandmarks = landmarks.map((p) => ({ x: p.x, y: p.y }));
+      } else {
+        const alpha = 0.42;
+        for (let i = 0; i < landmarks.length; i++) {
+          this.smoothedOverlayLandmarks[i].x += (landmarks[i].x - this.smoothedOverlayLandmarks[i].x) * alpha;
+          this.smoothedOverlayLandmarks[i].y += (landmarks[i].y - this.smoothedOverlayLandmarks[i].y) * alpha;
+        }
+      }
+      landmarks = this.smoothedOverlayLandmarks;
     }
 
     const cw = this.faceOverlayCanvas.width;
@@ -1289,29 +1314,23 @@ class TriageAppUI {
     ctx.strokeRect(boxX, boxY, boxW, boxH);
     ctx.setLineDash([]);
 
-    // 4. Anatomical wireframe tesselation across forehead, malar cheeks, nasal bridge, & jaw
-    const meshPairs: ReadonlyArray<readonly [number, number]> = [
-      // Forehead triangulation (crown 0, glabella 36, brows/temples)
-      [0, 36], [1, 36], [35, 36], [2, 36], [34, 36], [1, 35], [2, 34],
-      [36, 37], [37, 43], [37, 44], [38, 43], [39, 44],
-      // Left & right malar cheek rPPG triangle lattices
-      [38, 28], [28, 42], [28, 40], [38, 42], [43, 42], [40, 25], [25, 28],
-      [39, 8], [8, 42], [8, 41], [39, 42], [44, 42], [41, 11], [11, 8],
-      // Oral commissures & lower mandibular frame (FAST symmetry vectors)
-      [42, 40], [42, 41], [40, 41], [40, 21], [41, 15], [21, 18], [15, 18],
-      // Midline facial axis
-      [0, 37], [37, 42], [42, 18],
-    ];
-    ctx.beginPath();
-    for (const [a, b] of meshPairs) {
-      if (!landmarks[a] || !landmarks[b]) continue;
-      ctx.moveTo(px(a), py(a));
-      ctx.lineTo(px(b), py(b));
-    }
+    // 4. Minimal biometric tracer: crisp '+' crosshairs at primary anchors + clean dots
+    const plusIndices = [36, 37, 38, 39, 40, 41, 42, 18];
+    const arm = Math.max(3.5, 4.0 * dpr);
     ctx.strokeStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.24)'
-      : 'rgba(255, 255, 255, 0.24)';
-    ctx.lineWidth = Math.max(0.75, 0.8 * dpr);
+      ? 'rgba(255, 159, 10, 0.92)'
+      : 'rgba(255, 255, 255, 0.90)';
+    ctx.lineWidth = Math.max(1.0, 1.15 * dpr);
+    ctx.beginPath();
+    for (const idx of plusIndices) {
+      if (!landmarks[idx]) continue;
+      const cx = px(idx);
+      const cy = py(idx);
+      ctx.moveTo(cx - arm, cy);
+      ctx.lineTo(cx + arm, cy);
+      ctx.moveTo(cx, cy - arm);
+      ctx.lineTo(cx, cy + arm);
+    }
     ctx.stroke();
 
     // Subtle cheek rPPG capillary sampling diamonds
@@ -1334,38 +1353,19 @@ class TriageAppUI {
     drawCheekDiamond(38, 28, 40, 42);
     drawCheekDiamond(39, 8, 41, 42);
 
-    // 5. Key anatomical tracking vertices (outer eyes, inner eyes, mouth corners, glabella, nasion, nose)
-    const keyPoints = [0, 36, 37, 38, 39, 40, 41, 42, 43, 44, 18];
+    // 5. Crisp perimeter & inner tracer dots
+    const dotPoints = [0, 2, 8, 11, 15, 21, 25, 28, 34, 43, 44];
     ctx.fillStyle = this.isCalculationFrozen
-      ? 'rgba(255, 159, 10, 0.92)'
-      : 'rgba(255, 255, 255, 0.90)';
-    for (const idx of keyPoints) {
+      ? 'rgba(255, 159, 10, 0.90)'
+      : 'rgba(130, 225, 255, 0.90)';
+    for (const idx of dotPoints) {
       if (!landmarks[idx]) continue;
       ctx.beginPath();
-      ctx.arc(px(idx), py(idx), 1.45 * dpr, 0, Math.PI * 2);
+      ctx.arc(px(idx), py(idx), 1.65 * dpr, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
-
-    // 6. Subtle regional surface traces when a nerve branch needs gentle head alignment
-    if (nerveOverlay && nerveOverlay.length > 0) {
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      nerveOverlay.forEach((zone) => {
-        if (zone.visible) return;
-        ctx.strokeStyle = 'rgba(255, 159, 10, 0.78)';
-        ctx.lineWidth = Math.max(1.0, 1.1 * dpr);
-        for (const path of zone.paths) {
-          if (path.length < 2) continue;
-          const pts = path.map((p) => ({ x: toX(p.x), y: toY(p.y) }));
-          traceSmooth(pts, false);
-          ctx.stroke();
-        }
-      });
-      ctx.restore();
-    }
-    this.updateNerveZoneStrip(nerveOverlay ?? null);
+    this.updateNerveZoneStrip(null);
   }
 
   private updateNerveZoneStrip(nerveOverlay: NerveZoneOverlay[] | null): void {

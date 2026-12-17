@@ -62,7 +62,7 @@ export class CameraStreamManager {
         facingMode: 'user',
         width: { ideal: resolution.width },
         height: { ideal: resolution.height },
-        frameRate: { ideal: 30 },
+        frameRate: { ideal: 30, max: 30 },
       },
     };
 
@@ -96,7 +96,7 @@ export class CameraStreamManager {
         facingMode: 'environment',
         width: { ideal: resolution.width },
         height: { ideal: resolution.height },
-        frameRate: { ideal: 30 },
+        frameRate: { ideal: 30, max: 30 },
       },
     };
 
