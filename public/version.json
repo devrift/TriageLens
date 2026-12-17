@@ -1,11 +1,11 @@
 {
-  "version": "1.2.29",
-  "versionCode": 35,
+  "version": "1.2.30",
+  "versionCode": 36,
   "releaseDate": "2026-12-17",
   "apkUrl": "https://github.com/devrift/TriageLens/releases/download/latest-apk/triage-lens.apk",
   "sha256": "",
   "minRequiredVersion": "1.0.0",
-  "title": "TriageLens v1.2.29 Available",
+  "title": "TriageLens v1.2.30 Available",
   "releaseNotes": [
     "Quiet Noir Instrument UI renewal on pure #000000 OLED black — matte hairline surfaces, 20px camera viewport, tabular telemetry, and flat minimal dock",
     "Keeps all verified 100k face/video rPPG, quadratic+RIAV respiration, 30 FPS lock, and Scan Statistics"

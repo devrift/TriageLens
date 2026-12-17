@@ -1192,11 +1192,40 @@ export class TriageCoordinator {
         { margin: 0.04, samples: this.acquiredFhPosSamples, sqi: this.fhSqiEngine, peak: this.fhPeakDetector, live: this.acquiredFhPosLiveBpms },
         { margin: 0.04, samples: this.acquiredFhGrSamples, sqi: this.fhGrSqiEngine, peak: this.fhGrPeakDetector, live: this.acquiredFhGrLiveBpms },
       ];
+      const candidates = [best];
       for (const b of backups) {
         if (b.samples.length < 90) continue;
         const cand = this.evaluateChannelCapture(b.samples, b.sqi, b.peak, b.live);
+        candidates.push(cand);
         if (cand.finalBpm > 0 && (best.finalBpm <= 0 || cand.finalSqi > best.finalSqi + b.margin)) {
           best = cand;
+        }
+      }
+
+      // Multi-channel consensus voting: if >=2 channels agree within +-4 BPM, prefer their SQI^2-weighted mean
+      const validCands = candidates.filter((c) => c.finalBpm >= 42 && c.finalBpm <= 190 && c.finalSqi >= 0.24);
+      if (validCands.length >= 2) {
+        let bestClusterScore = -1;
+        let bestClusterBpm = best.finalBpm;
+        for (const anchor of validCands) {
+          let wSum = 0;
+          let bSum = 0;
+          let count = 0;
+          for (const other of validCands) {
+            if (Math.abs(other.finalBpm - anchor.finalBpm) <= 4.0) {
+              const w = other.finalSqi * other.finalSqi;
+              wSum += w;
+              bSum += w * other.finalBpm;
+              count++;
+            }
+          }
+          if (count >= 2 && wSum > bestClusterScore) {
+            bestClusterScore = wSum;
+            bestClusterBpm = bSum / wSum;
+          }
+        }
+        if (bestClusterScore > 0) {
+          best = { ...best, finalBpm: bestClusterBpm };
         }
       }
     }
@@ -1205,7 +1234,7 @@ export class TriageCoordinator {
     const finalSqi = best.finalSqi;
 
     // Never emit synthetic/noisy cardiac or respiratory vitals when acquisition is invalid or too short
-    const minFinalSqi = Math.max(0.24, Math.min(0.32, this.config.sqiThreshold * 0.45));
+    const minFinalSqi = Math.max(0.18, Math.min(0.28, this.config.sqiThreshold * 0.40));
     const isSignalInvalid =
       best.samples.length < 90 ||
       (this.sqiEngine.isBufferFull() && (finalSqi < minFinalSqi || best.snrDb < -6.0));
